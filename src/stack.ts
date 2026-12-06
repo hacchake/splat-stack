@@ -125,6 +125,8 @@ export interface StackParams {
   flash?: number;
   /** 画面上のシルエットに付ける輪郭線（スライスごとではなく、重ねた後の外側だけ） */
   outline?: [number, number, number] | null;
+  /** true なら背景を透明（RGBA=0）でクリアする（書き出し用） */
+  transparent?: boolean;
 }
 
 export class StackRenderer {
@@ -224,7 +226,8 @@ export class StackRenderer {
     gl.enable(gl.SCISSOR_TEST);
     gl.scissor(x, glY, w, h);
     gl.disable(gl.DEPTH_TEST);
-    gl.clearColor(p.background[0], p.background[1], p.background[2], 1);
+    if (p.transparent) gl.clearColor(0, 0, 0, 0);
+    else gl.clearColor(p.background[0], p.background[1], p.background[2], 1);
     gl.clearStencil(0);
     gl.clear(p.clear === false ? gl.STENCIL_BUFFER_BIT : gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
     if (p.beforeDraw) {
@@ -275,7 +278,7 @@ export class StackRenderer {
       gl.stencilFunc(gl.EQUAL, 1, 0xff);
       gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
       gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.uniform4f(this.u.f_color, 0, 0, 0, p.shadow.strength);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.disable(gl.STENCIL_TEST);
@@ -302,5 +305,89 @@ export class StackRenderer {
     gl.bindVertexArray(null);
     gl.disable(gl.SCISSOR_TEST);
     return count;
+  }
+
+  /**
+   * 2Dゲーム素材用：背景透過のオフスクリーンFBOに等間隔の角度で描画し、ImageData配列として返す
+   */
+  renderTurntableFrames(opts: {
+    dirs: number;
+    yaw0: number;
+    pitch: number;
+    layerPx: number;
+    sub: number;
+    scale: number;
+    shade: number;
+    outline: [number, number, number] | null;
+    shadow: { strength: number; azimuth: number; elevation: number } | null;
+  }): ImageData[] {
+    if (!this.tex) throw new Error('先に「焼き込む」を押してください');
+    const gl = this.gl;
+    const diag = this.res * Math.SQRT1_2;
+    const totalH = this.slices * opts.layerPx;
+    const shLen = opts.shadow && opts.shadow.strength > 0
+      ? totalH / Math.tan(Math.max(5, Math.min(85, opts.shadow.elevation)) * Math.PI / 180)
+      : 0;
+    const halfW = Math.ceil(diag + shLen + 3);
+    const halfH = Math.ceil((diag + shLen) * Math.sin(opts.pitch) + totalH * 0.5 * Math.cos(opts.pitch) + 3);
+    const W = Math.max(16, halfW * 2 * opts.scale);
+    const H = Math.max(16, halfH * 2 * opts.scale);
+
+    const colorTex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, colorTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    const stencilRb = gl.createRenderbuffer()!;
+    gl.bindRenderbuffer(gl.RENDERBUFFER, stencilRb);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.STENCIL_INDEX8, W, H);
+    const fbo = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colorTex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.STENCIL_ATTACHMENT, gl.RENDERBUFFER, stencilRb);
+
+    const raw = new Uint8Array(W * H * 4);
+    const frames: ImageData[] = [];
+    try {
+      for (let i = 0; i < opts.dirs; i++) {
+        const yaw = opts.yaw0 + (Math.PI * 2 * i) / opts.dirs;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        this.render({
+          rect: { x: 0, y: 0, w: W, h: H },
+          canvasHeight: H,
+          yaw,
+          pitch: opts.pitch,
+          ppu: opts.scale,
+          layerPx: opts.layerPx,
+          sub: opts.sub,
+          shade: opts.shade,
+          shadow: opts.shadow,
+          background: [0, 0, 0],
+          outline: opts.outline,
+          transparent: true,
+        });
+        gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+        const out = new Uint8ClampedArray(W * H * 4);
+        for (let y = 0; y < H; y++) {
+          const srcRow = (H - 1 - y) * W * 4;
+          const dstRow = y * W * 4;
+          for (let x = 0; x < W; x++) {
+            const si = srcRow + x * 4, di = dstRow + x * 4;
+            const a = raw[si + 3];
+            if (a === 0) continue;
+            const k = 255 / a;
+            out[di] = Math.min(255, Math.round(raw[si] * k));
+            out[di + 1] = Math.min(255, Math.round(raw[si + 1] * k));
+            out[di + 2] = Math.min(255, Math.round(raw[si + 2] * k));
+            out[di + 3] = a;
+          }
+        }
+        frames.push(new ImageData(out, W, H));
+      }
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(fbo);
+      gl.deleteTexture(colorTex);
+      gl.deleteRenderbuffer(stencilRb);
+    }
+    return frames;
   }
 }
