@@ -1,0 +1,920 @@
+// 複数オブジェクト対応の 2.5D 箱庭描画エンジン（スプライトスタック ＋ ガウシアン・スタック ＋ ジオラマ台座）
+import { computeStats, packSplats, type SplatData } from './splat';
+import { SliceBaker, type BakeRaw, type BakeRegion } from './baker';
+import { buildGaussianStack, GaussianStackRenderer, type GaussianStack } from './gstack';
+import { finish, type Finished, type PaletteMode } from './postprocess';
+import { Builder, OFFSET, TILT, quatAxisAngle, quatMul, quatRotate, rng, type Q } from './dummy';
+import { makeCube, makeTree } from './dummy';
+import { makeCar, makeHouse, makeMushroom, makeChest, makeCactus } from './dummy2';
+import { I3, type M3, type V3 } from './math';
+
+export interface WorldAsset {
+  id: string;
+  label: string;
+  raw: BakeRaw;
+  finished: Finished;
+  tex: WebGLTexture;
+  gs: GaussianStack;
+  gsTex: WebGLTexture;
+  gsOrderBuf: WebGLBuffer;
+  /** 箱庭空間での横幅（メートル相当） */
+  worldWidth: number;
+  /** 箱庭空間での高さ */
+  worldHeight: number;
+  /** 当たり判定の半径 */
+  radius: number;
+}
+
+export interface WorldInstance {
+  id: number;
+  kind: string;
+  asset: WorldAsset;
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  scale: number;
+  /** 0 = 実物3DGS（ガウシアン）, 1 = ドット絵スタック, 0〜1 = 変身中 */
+  morph: number;
+  morphTarget: number;
+  /** 上の層ほど慣性・衝撃で横ズレする量（ワールドX, Z） */
+  leanX: number;
+  leanZ: number;
+  velLeanX: number;
+  velLeanZ: number;
+  /** ぶつかったときの波打ち振動 */
+  wobbleAmp: number;
+  wobblePhase: number;
+  /** ジャンプ・着地時の縦伸縮（1 = 通常） */
+  squash: number;
+  velSquash: number;
+  isPlayer?: boolean;
+  isStar?: boolean;
+  convertedInRally?: boolean;
+}
+
+export interface ScanWave {
+  x: number;
+  z: number;
+  radius: number;
+  maxRadius: number;
+  speed: number;
+  toPixel: boolean;
+  hitIds: Set<number>;
+}
+
+export interface WorldParticle {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  size: number;
+  color: [number, number, number];
+  life: number;
+  maxLife: number;
+}
+
+export interface WorldCamera {
+  x: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  /** ワールド1単位あたりの画面ピクセル数（DPR反映後） */
+  ppu: number;
+}
+
+export const ISLAND_RADIUS = 9.2;
+
+// ---------------- スプライトスタック描画シェーダー（層しなり・波打ち対応） ----------------
+const STACK_VS = `#version 300 es
+precision highp float;
+precision highp int;
+uniform vec2 u_viewport;
+uniform vec2 u_baseCenter;   // オブジェクト底面中心の画面座標
+uniform float u_res;
+uniform int u_sub;
+uniform float u_layerWorld;  // 1層のワールド高さ
+uniform float u_slices;
+uniform float u_unitPx;      // スライス1pxあたりの画面ピクセル数
+uniform float u_worldPpu;    // ワールド1単位あたりの画面ピクセル数
+uniform float u_yaw;         // カメラyaw + オブジェクトheading
+uniform float u_pitch;
+uniform vec2 u_leanScreen;   // 最上層での画面上の横ズレ(px)
+uniform float u_wobbleAmp;   // 画面上の波打ち振幅(px)
+uniform float u_wobblePhase;
+uniform vec2 u_offset;       // 輪郭線用の1ドットずらし
+uniform int u_shadow;
+uniform vec2 u_lightScreen;  // ワールド高さ1あたりの地面影の画面ズレ(px)
+out vec2 v_uv;
+flat out float v_layer;
+out float v_u;
+void main() {
+  int k = gl_InstanceID / u_sub;
+  int j = gl_InstanceID - k * u_sub;
+  vec2 c = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
+  v_uv = c;
+  v_layer = float(k);
+  float lf = float(k) + float(j) / float(u_sub);
+  float u = lf / max(u_slices, 1.0);
+  v_u = u;
+  float hWorld = lf * u_layerWorld;
+
+  vec2 p = (c - 0.5) * u_res;
+  float cy = cos(u_yaw), sy = sin(u_yaw);
+  vec2 g = vec2(p.x * cy - p.y * sy, p.x * sy + p.y * cy);
+
+  if (u_shadow == 1) {
+    vec2 screen = u_baseCenter + vec2(g.x, g.y * sin(u_pitch)) * u_unitPx + u_lightScreen * hWorld;
+    gl_Position = vec4(screen.x / u_viewport.x * 2.0 - 1.0, 1.0 - screen.y / u_viewport.y * 2.0, 0.0, 1.0);
+    return;
+  }
+
+  float bend = u * u;
+  float wave = sin(u * 9.5 - u_wobblePhase) * u_wobbleAmp * u;
+  vec2 jelly = u_leanScreen * bend + vec2(wave, 0.0);
+  vec2 screen = u_baseCenter + vec2(g.x, g.y * sin(u_pitch)) * u_unitPx
+    + vec2(0.0, -hWorld * cos(u_pitch) * u_worldPpu) + jelly + u_offset;
+  gl_Position = vec4(screen.x / u_viewport.x * 2.0 - 1.0, 1.0 - screen.y / u_viewport.y * 2.0, 0.0, 1.0);
+}`;
+
+const STACK_FS = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2DArray;
+uniform sampler2DArray u_tex;
+uniform int u_shadow;
+uniform float u_shade;
+uniform float u_flashLayer;
+uniform float u_flash;
+uniform vec4 u_outline;
+in vec2 v_uv;
+flat in float v_layer;
+in float v_u;
+out vec4 o;
+void main() {
+  vec4 t = texture(u_tex, vec3(v_uv, v_layer));
+  if (u_shadow == 1) { if (t.a < 0.5) discard; o = vec4(0.0, 0.0, 0.0, 1.0); return; }
+  if (u_outline.a > 0.0) { if (t.a < 0.5) discard; o = vec4(u_outline.rgb, 1.0); return; }
+  if (t.a < 0.004) discard;
+  float b = mix(1.0 - u_shade, 1.0, v_u);
+  vec3 c = t.rgb * b;
+  if (abs(v_layer - u_flashLayer) < 0.5) c = mix(c, vec3(t.a), u_flash);
+  o = vec4(c, t.a);
+}`;
+
+// ---------------- ガウシアン・スタック描画シェーダー（箱庭ワールド配置対応） ----------------
+const GSTACK_VS = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+uniform usampler2D u_tex;
+uniform uint u_base;
+uniform float u_regionW;
+uniform float u_scaleWorld;  // region.width → worldWidth の倍率
+uniform vec2 u_viewport;
+uniform vec2 u_baseCenter;
+uniform float u_worldPpu;
+uniform float u_layerWorld;
+uniform float u_slices;
+uniform float u_yaw;
+uniform float u_pitch;
+uniform float u_thick;
+uniform float u_shade;
+uniform vec2 u_leanScreen;
+uniform float u_wobbleAmp;
+uniform float u_wobblePhase;
+layout(location=0) in vec2 a_corner;
+layout(location=1) in uint a_local;
+out vec4 v_color;
+out vec2 v_pos;
+void main() {
+  uint idx = u_base + a_local;
+  uvec4 t = texelFetch(u_tex, ivec2(int(idx & 4095u), int(idx >> 12u)), 0);
+  vec2 pos = (vec2(float(t.x & 0xffffu), float(t.x >> 16u)) / 65535.0 - 0.5) * u_regionW * u_scaleWorld;
+  vec2 sig = unpackHalf2x16(t.y) * u_regionW * u_scaleWorld;
+  float theta = unpackHalf2x16(t.z & 0xffffu).x;
+  float layer = float((t.z >> 16u) & 0xffu);
+  float frac = float(t.z >> 24u) / 255.0;
+  vec4 col = vec4(uvec4(t.w & 0xffu, (t.w >> 8u) & 0xffu, (t.w >> 16u) & 0xffu, t.w >> 24u)) / 255.0;
+
+  float lf = layer + frac;
+  float u = lf / max(u_slices, 1.0);
+  float hWorld = lf * u_layerWorld;
+  float cy = cos(u_yaw), sy = sin(u_yaw), sp = sin(u_pitch), cp = cos(u_pitch);
+
+  vec2 center = vec2(pos.x * cy - pos.y * sy, (pos.x * sy + pos.y * cy) * sp - hWorld * cp);
+  mat2 A = mat2(cy, sy * sp, -sy, cy * sp);
+  float ct = cos(theta), st = sin(theta);
+  mat2 Rt = mat2(ct, st, -st, ct);
+  mat2 S = Rt * mat2(sig.x * sig.x, 0.0, 0.0, sig.y * sig.y) * transpose(Rt);
+  mat2 C = A * S * transpose(A);
+  float yStd = u_thick * u_layerWorld * 0.5;
+  C[1][1] += cp * cp * yStd * yStd;
+  C *= u_worldPpu * u_worldPpu;
+
+  float a = C[0][0] + 0.35, b = C[0][1], c = C[1][1] + 0.35;
+  float mid = 0.5 * (a + c);
+  float rad = length(vec2(0.5 * (a - c), b));
+  float l1 = mid + rad, l2 = max(mid - rad, 0.01);
+  vec2 dir = abs(b) < 1e-12 ? (a >= c ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) : normalize(vec2(b, l1 - a));
+  vec2 major = min(3.0 * sqrt(l1), 512.0) * dir;
+  vec2 minor = min(3.0 * sqrt(l2), 512.0) * vec2(-dir.y, dir.x);
+
+  float bend = u * u;
+  float wave = sin(u * 9.5 - u_wobblePhase) * u_wobbleAmp * u;
+  vec2 sc = u_baseCenter + center * u_worldPpu + u_leanScreen * bend + vec2(wave, 0.0);
+  float rmax = length(major);
+  if (sc.x < -rmax || sc.y < -rmax || sc.x > u_viewport.x + rmax || sc.y > u_viewport.y + rmax) {
+    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+    return;
+  }
+  vec2 screen = sc + a_corner.x * major + a_corner.y * minor;
+  float bright = mix(1.0 - u_shade * 0.6, 1.0, u);
+  v_color = vec4(col.rgb * bright, col.a);
+  v_pos = a_corner * 3.0;
+  gl_Position = vec4(screen.x / u_viewport.x * 2.0 - 1.0, 1.0 - screen.y / u_viewport.y * 2.0, 0.0, 1.0);
+}`;
+
+const GSTACK_FS = `#version 300 es
+precision highp float;
+in vec4 v_color;
+in vec2 v_pos;
+out vec4 o;
+void main() {
+  float r2 = dot(v_pos, v_pos);
+  if (r2 > 9.0) discard;
+  float al = min(0.99, exp(-0.5 * r2) * v_color.a);
+  if (al < 1.0 / 255.0) discard;
+  o = vec4(v_color.rgb * al, al);
+}`;
+
+// ---------------- 汎用2Dポリゴン・リング・パーティクル描画シェーダー ----------------
+const POLY_VS = `#version 300 es
+precision highp float;
+uniform vec2 u_viewport;
+layout(location=0) in vec2 a_screen;
+layout(location=1) in vec4 a_color;
+out vec4 v_color;
+void main() {
+  v_color = a_color;
+  gl_Position = vec4(a_screen.x / u_viewport.x * 2.0 - 1.0, 1.0 - a_screen.y / u_viewport.y * 2.0, 0.0, 1.0);
+}`;
+const POLY_FS = `#version 300 es
+precision mediump float;
+in vec4 v_color;
+out vec4 o;
+void main() { o = vec4(v_color.rgb * v_color.a, v_color.a); }`;
+
+const FILL_VS = `#version 300 es
+void main() {
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+const FILL_FS = `#version 300 es
+precision mediump float;
+uniform vec4 u_color;
+out vec4 o;
+void main() { o = vec4(u_color.rgb * u_color.a, u_color.a); }`;
+
+function compileProg(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram {
+  const mk = (t: number, src: string) => {
+    const s = gl.createShader(t)!;
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('Shader error: ' + gl.getShaderInfoLog(s));
+    return s;
+  };
+  const p = gl.createProgram()!;
+  gl.attachShader(p, mk(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, mk(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('Link error: ' + gl.getProgramInfoLog(p));
+  return p;
+}
+
+export class WorldRenderer {
+  readonly gl: WebGL2RenderingContext;
+  private stackProg: WebGLProgram;
+  private gsProg: WebGLProgram;
+  private polyProg: WebGLProgram;
+  private fillProg: WebGLProgram;
+  private emptyVao: WebGLVertexArrayObject;
+  private gsVao: WebGLVertexArrayObject;
+  private polyVao: WebGLVertexArrayObject;
+  private polyBuf: WebGLBuffer;
+  private bakeTex: WebGLTexture;
+  private baker: SliceBaker;
+  private su: Record<string, WebGLUniformLocation | null> = {};
+  private gu: Record<string, WebGLUniformLocation | null> = {};
+  private puViewport: WebGLUniformLocation | null;
+  private fuColor: WebGLUniformLocation | null;
+
+  constructor(readonly canvas: HTMLCanvasElement) {
+    const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, stencil: true, premultipliedAlpha: true });
+    if (!gl) throw new Error('WebGL2に対応していません。ChromeまたはEdgeの最新版で開いてください。');
+    this.gl = gl;
+
+    this.stackProg = compileProg(gl, STACK_VS, STACK_FS);
+    for (const k of ['u_viewport', 'u_baseCenter', 'u_res', 'u_sub', 'u_layerWorld', 'u_slices', 'u_unitPx',
+      'u_worldPpu', 'u_yaw', 'u_pitch', 'u_leanScreen', 'u_wobbleAmp', 'u_wobblePhase', 'u_offset', 'u_shadow',
+      'u_lightScreen', 'u_tex', 'u_shade', 'u_flashLayer', 'u_flash', 'u_outline']) {
+      this.su[k] = gl.getUniformLocation(this.stackProg, k);
+    }
+
+    this.gsProg = compileProg(gl, GSTACK_VS, GSTACK_FS);
+    for (const k of ['u_tex', 'u_base', 'u_regionW', 'u_scaleWorld', 'u_viewport', 'u_baseCenter', 'u_worldPpu',
+      'u_layerWorld', 'u_slices', 'u_yaw', 'u_pitch', 'u_thick', 'u_shade', 'u_leanScreen', 'u_wobbleAmp', 'u_wobblePhase']) {
+      this.gu[k] = gl.getUniformLocation(this.gsProg, k);
+    }
+
+    this.polyProg = compileProg(gl, POLY_VS, POLY_FS);
+    this.puViewport = gl.getUniformLocation(this.polyProg, 'u_viewport');
+    this.fillProg = compileProg(gl, FILL_VS, FILL_FS);
+    this.fuColor = gl.getUniformLocation(this.fillProg, 'u_color');
+
+    this.emptyVao = gl.createVertexArray()!;
+
+    this.gsVao = gl.createVertexArray()!;
+    gl.bindVertexArray(this.gsVao);
+    const quad = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+
+    this.polyVao = gl.createVertexArray()!;
+    gl.bindVertexArray(this.polyVao);
+    this.polyBuf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.polyBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 24, 8);
+    gl.bindVertexArray(null);
+
+    this.bakeTex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, this.bakeTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.baker = new SliceBaker(gl, this.bakeTex);
+  }
+
+  /** ワールド座標 (wx, wy, wz) → 画面座標 (sx, sy) */
+  project(wx: number, wy: number, wz: number, cam: WorldCamera, w: number, h: number): [number, number, number] {
+    const rx = wx - cam.x, rz = wz - cam.z;
+    const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+    const gx = rx * cy - rz * sy;
+    const gz = rx * sy + rz * cy;
+    const sx = w * 0.5 + gx * cam.ppu;
+    const scrY = h * 0.53 + (gz * Math.sin(cam.pitch) - wy * Math.cos(cam.pitch)) * cam.ppu;
+    return [sx, scrY, gz];
+  }
+
+  /** 画面上のクリック位置 (sx, sy) → 地面 (wy=0) 上のワールド座標 (wx, wz) */
+  unprojectGround(sx: number, sy: number, cam: WorldCamera, w: number, h: number): [number, number] {
+    const gx = (sx - w * 0.5) / cam.ppu;
+    const gz = (sy - h * 0.53) / (cam.ppu * Math.max(0.15, Math.sin(cam.pitch)));
+    const cy = Math.cos(cam.yaw), syaw = Math.sin(cam.yaw);
+    const wx = cam.x + gx * cy + gz * syaw;
+    const wz = cam.z - gx * syaw + gz * cy;
+    return [wx, wz];
+  }
+
+  /** SplatData を輪切り焼き込み＆ガウシアン・スタック化して箱庭アセットを作る */
+  async buildAsset(
+    id: string, label: string, data: SplatData, R: M3, center: V3, mask: Uint8Array | null,
+    opts: { slices: number; resolution: number; targetWidth: number; palette: PaletteMode },
+  ): Promise<WorldAsset> {
+    const gl = this.gl;
+    const packed = packSplats(data);
+    gl.bindTexture(gl.TEXTURE_2D, this.bakeTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, packed.width, packed.height, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, packed.data);
+
+    const n = data.count, P = data.positions;
+    let bx0 = Infinity, by0 = Infinity, bz0 = Infinity, bx1 = -Infinity, by1 = -Infinity, bz1 = -Infinity;
+    let vis = 0;
+    for (let i = 0; i < n; i++) {
+      if (mask && !mask[i]) continue;
+      const px = P[i * 3] - center[0], py = P[i * 3 + 1] - center[1], pz = P[i * 3 + 2] - center[2];
+      const ax = R[0] * px + R[1] * py + R[2] * pz;
+      const ay = R[3] * px + R[4] * py + R[5] * pz;
+      const az = R[6] * px + R[7] * py + R[8] * pz;
+      if (ax < bx0) bx0 = ax; if (ax > bx1) bx1 = ax;
+      if (ay < by0) by0 = ay; if (ay > by1) by1 = ay;
+      if (az < bz0) bz0 = az; if (az > bz1) bz1 = az;
+      vis++;
+    }
+    if (!vis) throw new Error('表示できるガウシアンがありません');
+
+    const cx = (bx0 + bx1) / 2, cz = (bz0 + bz1) / 2;
+    const spanXZ = Math.max(bx1 - bx0, bz1 - bz0, 1e-5) * 1.08;
+    const spanY = Math.max(by1 - by0, 1e-5);
+    const region: BakeRegion = { originX: cx - spanXZ / 2, originZ: cz - spanXZ / 2, width: spanXZ, y0: by0, y1: by0 + spanY * 1.0001 };
+
+    // 下から上へのインデックス並び替え
+    const FINE = 1024, B = opts.slices * FINE;
+    const keys = new Int32Array(n).fill(-1);
+    const counts = new Uint32Array(B + 1);
+    const scaleK = B / (region.y1 - region.y0);
+    for (let i = 0; i < n; i++) {
+      if (mask && !mask[i]) continue;
+      const px = P[i * 3] - center[0], py = P[i * 3 + 1] - center[1], pz = P[i * 3 + 2] - center[2];
+      const y = R[3] * px + R[4] * py + R[5] * pz;
+      let k = Math.floor((y - region.y0) * scaleK);
+      if (k < 0) k = 0; else if (k >= B) k = B - 1;
+      keys[i] = k;
+      counts[k + 1]++;
+    }
+    for (let k = 1; k <= B; k++) counts[k] += counts[k - 1];
+    const starts = new Uint32Array(opts.slices + 1);
+    for (let s = 0; s <= opts.slices; s++) starts[s] = counts[s * FINE];
+    const order = new Uint32Array(vis);
+    for (let i = 0; i < n; i++) if (keys[i] >= 0) order[counts[keys[i]]++] = i;
+
+    const raw = (await this.baker.bake({
+      R, center, region, slices: opts.slices, resolution: opts.resolution, order, starts,
+    }, () => {}, () => false))!;
+
+    const gs = await buildGaussianStack(data, R, center, region, order, starts, opts.slices, () => {});
+    const finished = this.finishWithPalette(raw, opts.palette);
+    const tex = gl.createTexture()!;
+    this.uploadSlicesTex(tex, finished);
+
+    const gsTex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, gsTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, 4096, gs.texHeight, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, gs.tex);
+
+    const gsOrderBuf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, gsOrderBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, gs.orders, gl.STATIC_DRAW);
+
+    const worldWidth = opts.targetWidth;
+    const worldHeight = worldWidth * (spanY / spanXZ);
+    return {
+      id, label, raw, finished, tex, gs, gsTex, gsOrderBuf,
+      worldWidth, worldHeight, radius: worldWidth * 0.42,
+    };
+  }
+
+  finishWithPalette(raw: BakeRaw, palette: PaletteMode): Finished {
+    const colors = palette === 'gb' ? 4 : palette === 'nes' ? 12 : palette === 'endesga32' ? 32 : 16;
+    return finish(raw, 'pixel', {
+      colors, alphaThreshold: 0.45, outline: false, outlineColor: [24, 20, 34],
+      fillInside: true, palette, dither: false,
+    });
+  }
+
+  recolorAsset(asset: WorldAsset, palette: PaletteMode) {
+    asset.finished = this.finishWithPalette(asset.raw, palette);
+    this.uploadSlicesTex(asset.tex, asset.finished);
+  }
+
+  private uploadSlicesTex(tex: WebGLTexture, f: Finished) {
+    const gl = this.gl;
+    const res = f.resolution, slices = f.slices.length;
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
+    // 再生成してサイズ変更にも安全に対応
+    const buf = new Uint8Array(res * res * slices * 4);
+    f.slices.forEach((img, k) => {
+      const s = img.data;
+      const off = k * res * res * 4;
+      for (let i = 0; i < s.length; i += 4) {
+        const a = s[i + 3];
+        buf[off + i] = (s[i] * a + 127) / 255;
+        buf[off + i + 1] = (s[i + 1] * a + 127) / 255;
+        buf[off + i + 2] = (s[i + 2] * a + 127) / 255;
+        buf[off + i + 3] = a;
+      }
+    });
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, res, res, slices, 0, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  }
+
+  /** 箱庭全体の1フレーム描画 */
+  render(params: {
+    width: number;
+    height: number;
+    cam: WorldCamera;
+    instances: WorldInstance[];
+    waves: ScanWave[];
+    particles: WorldParticle[];
+    explodeMul: number;
+    outline: boolean;
+    themeBg: [number, number, number];
+    islandPalette: { grass1: [number, number, number]; grass2: [number, number, number]; road: [number, number, number]; cliff: [number, number, number] };
+  }) {
+    const gl = this.gl;
+    const { width: W, height: H, cam } = params;
+    gl.viewport(0, 0, W, H);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.DEPTH_TEST);
+    gl.clearColor(params.themeBg[0], params.themeBg[1], params.themeBg[2], 1);
+    gl.clearStencil(0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+    // 1) 立体ジオラマ台座（地層の厚み＋芝生＋周回コース）
+    this.drawDioramaIsland(W, H, cam, params.islandPalette);
+
+    // 2) 次元スキャン波リング（地面上）
+    if (params.waves.length > 0) this.drawWaves(W, H, cam, params.waves);
+
+    // 3) 全オブジェクトの地面ドロップシャドウ（ステンシルで二重暗化を防止）
+    this.drawAllShadows(W, H, cam, params.instances, params.explodeMul);
+
+    // 4) オブジェクトを奥→手前にソートして描画
+    const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+    const sorted = params.instances.slice().sort((a, b) => {
+      const da = (a.x - cam.x) * sy + (a.z - cam.z) * cy + a.y * 0.25;
+      const db = (b.x - cam.x) * sy + (b.z - cam.z) * cy + b.y * 0.25;
+      return da - db;
+    });
+
+    for (const inst of sorted) {
+      this.drawInstance(W, H, cam, inst, params.explodeMul, params.outline);
+    }
+
+    // 5) ドット煙・キラキラ粒子
+    if (params.particles.length > 0) this.drawParticles(W, H, cam, params.particles);
+  }
+
+  private drawPolys(W: number, H: number, verts: number[], mode: number) {
+    if (!verts.length) return;
+    const gl = this.gl;
+    gl.useProgram(this.polyProg);
+    gl.uniform2f(this.puViewport, W, H);
+    gl.bindVertexArray(this.polyVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.polyBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STREAM_DRAW);
+    gl.drawArrays(mode, 0, verts.length / 6);
+    gl.bindVertexArray(null);
+  }
+
+  /** 厚みのある円形2.5Dジオラマ台座を描く */
+  private drawDioramaIsland(
+    W: number, H: number, cam: WorldCamera,
+    pal: { grass1: [number, number, number]; grass2: [number, number, number]; road: [number, number, number]; cliff: [number, number, number] },
+  ) {
+    const SEG = 56;
+    const R = ISLAND_RADIUS;
+    const verts: number[] = [];
+    const pushTri = (
+      ax: number, ay: number, bx: number, by: number, cx: number, cy: number,
+      r: number, g: number, b: number, a = 1,
+    ) => {
+      verts.push(ax, ay, r, g, b, a, bx, by, r, g, b, a, cx, cy, r, g, b, a);
+    };
+
+    // 下の地層スライスを7枚重ねて「輪切り台座」の立体感を出す
+    const LAYERS = 7;
+    for (let l = 0; l < LAYERS; l++) {
+      const y = -0.72 * (1 - l / (LAYERS - 1));
+      const rad = R * (0.96 + 0.04 * (l / (LAYERS - 1)));
+      const shade = 0.58 + 0.42 * (l / (LAYERS - 1));
+      const isTop = l === LAYERS - 1;
+      const col = isTop ? pal.grass1 : [pal.cliff[0] * shade, pal.cliff[1] * shade, pal.cliff[2] * shade];
+      const [cx, cy] = this.project(0, y, 0, cam, W, H);
+      for (let i = 0; i < SEG; i++) {
+        const a0 = (i / SEG) * Math.PI * 2;
+        const a1 = ((i + 1) / SEG) * Math.PI * 2;
+        const [x0, y0] = this.project(Math.cos(a0) * rad, y, Math.sin(a0) * rad, cam, W, H);
+        const [x1, y1] = this.project(Math.cos(a1) * rad, y, Math.sin(a1) * rad, cam, W, H);
+        const alt = isTop && (i & 1) ? pal.grass2 : col;
+        pushTri(cx, cy, x0, y0, x1, y1, alt[0], alt[1], alt[2], 1);
+      }
+    }
+
+    // ドーナツ状の小道（ドライブコース R=4.1〜5.9）
+    const R_IN = 4.0, R_OUT = 5.9;
+    for (let i = 0; i < SEG; i++) {
+      const a0 = (i / SEG) * Math.PI * 2;
+      const a1 = ((i + 1) / SEG) * Math.PI * 2;
+      const [ix0, iy0] = this.project(Math.cos(a0) * R_IN, 0.005, Math.sin(a0) * R_IN, cam, W, H);
+      const [ox0, oy0] = this.project(Math.cos(a0) * R_OUT, 0.005, Math.sin(a0) * R_OUT, cam, W, H);
+      const [ix1, iy1] = this.project(Math.cos(a1) * R_IN, 0.005, Math.sin(a1) * R_IN, cam, W, H);
+      const [ox1, oy1] = this.project(Math.cos(a1) * R_OUT, 0.005, Math.sin(a1) * R_OUT, cam, W, H);
+      const k = (i & 1) ? 0.95 : 1.03;
+      const rc = pal.road;
+      pushTri(ix0, iy0, ox0, oy0, ox1, oy1, rc[0] * k, rc[1] * k, rc[2] * k, 1);
+      pushTri(ix0, iy0, ox1, oy1, ix1, iy1, rc[0] * k, rc[1] * k, rc[2] * k, 1);
+    }
+
+    this.drawPolys(W, H, verts, this.gl.TRIANGLES);
+  }
+
+  private drawWaves(W: number, H: number, cam: WorldCamera, waves: ScanWave[]) {
+    const SEG = 64;
+    const verts: number[] = [];
+    for (const w of waves) {
+      const life = 1 - w.radius / w.maxRadius;
+      const alpha = Math.max(0, Math.min(1, life * 1.25)) * 0.85;
+      const col = w.toPixel ? [0.36, 0.9, 1.0] : [1.0, 0.72, 0.3];
+      const rIn = Math.max(0, w.radius - 0.38);
+      const rOut = w.radius;
+      for (let i = 0; i < SEG; i++) {
+        const a0 = (i / SEG) * Math.PI * 2;
+        const a1 = ((i + 1) / SEG) * Math.PI * 2;
+        const [ix0, iy0] = this.project(w.x + Math.cos(a0) * rIn, 0.03, w.z + Math.sin(a0) * rIn, cam, W, H);
+        const [ox0, oy0] = this.project(w.x + Math.cos(a0) * rOut, 0.03, w.z + Math.sin(a0) * rOut, cam, W, H);
+        const [ix1, iy1] = this.project(w.x + Math.cos(a1) * rIn, 0.03, w.z + Math.sin(a1) * rIn, cam, W, H);
+        const [ox1, oy1] = this.project(w.x + Math.cos(a1) * rOut, 0.03, w.z + Math.sin(a1) * rOut, cam, W, H);
+        verts.push(
+          ix0, iy0, col[0], col[1], col[2], 0,
+          ox0, oy0, col[0], col[1], col[2], alpha,
+          ox1, oy1, col[0], col[1], col[2], alpha,
+          ix0, iy0, col[0], col[1], col[2], 0,
+          ox1, oy1, col[0], col[1], col[2], alpha,
+          ix1, iy1, col[0], col[1], col[2], 0,
+        );
+      }
+    }
+    this.drawPolys(W, H, verts, this.gl.TRIANGLES);
+  }
+
+  private drawAllShadows(W: number, H: number, cam: WorldCamera, instances: WorldInstance[], explodeMul: number) {
+    if (!instances.length) return;
+    const gl = this.gl;
+    gl.useProgram(this.stackProg);
+    gl.uniform2f(this.su.u_viewport, W, H);
+    gl.uniform1f(this.su.u_worldPpu, cam.ppu);
+    gl.uniform1f(this.su.u_pitch, cam.pitch);
+    gl.uniform1i(this.su.u_shadow, 1);
+
+    // 光の方向（右上奥から左下へ落ちる自然な角度）
+    const lx = 0.42 * cam.ppu;
+    const ly = 0.28 * Math.sin(cam.pitch) * cam.ppu;
+    gl.uniform2f(this.su.u_lightScreen, lx, ly);
+
+    gl.enable(gl.STENCIL_TEST);
+    gl.stencilFunc(gl.ALWAYS, 1, 0xff);
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+    gl.colorMask(false, false, false, false);
+    gl.bindVertexArray(this.emptyVao);
+
+    for (const inst of instances) {
+      const a = inst.asset;
+      const [bx, by] = this.project(inst.x, 0, inst.z, cam, W, H);
+      const scaleJump = Math.max(0.45, 1 - inst.y * 0.18);
+      const unitPx = (a.worldWidth * inst.scale * scaleJump / a.finished.resolution) * cam.ppu;
+      const layerWorld = (a.worldHeight * inst.scale * inst.squash * explodeMul) / a.finished.slices.length;
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, a.tex);
+      gl.uniform1i(this.su.u_tex, 0);
+      gl.uniform2f(this.su.u_baseCenter, bx + inst.y * lx, by + inst.y * ly);
+      gl.uniform1f(this.su.u_res, a.finished.resolution);
+      gl.uniform1i(this.su.u_sub, 1);
+      gl.uniform1f(this.su.u_layerWorld, layerWorld);
+      gl.uniform1f(this.su.u_slices, a.finished.slices.length);
+      gl.uniform1f(this.su.u_unitPx, unitPx);
+      gl.uniform1f(this.su.u_yaw, cam.yaw + inst.heading);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, a.finished.slices.length);
+    }
+
+    gl.colorMask(true, true, true, true);
+    gl.useProgram(this.fillProg);
+    gl.stencilFunc(gl.EQUAL, 1, 0xff);
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.uniform4f(this.fuColor, 0, 0, 0, 0.3);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.disable(gl.STENCIL_TEST);
+    gl.bindVertexArray(null);
+  }
+
+  private drawInstance(W: number, H: number, cam: WorldCamera, inst: WorldInstance, explodeMul: number, outlineOn: boolean) {
+    const gl = this.gl;
+    const a = inst.asset;
+    const N = a.finished.slices.length;
+    const kf = Math.max(0, Math.min(1, inst.morph)) * N;
+    const k = Math.floor(kf);
+
+    const [bx, by] = this.project(inst.x, inst.y, inst.z, cam, W, H);
+    const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+    const leanGx = inst.leanX * cy - inst.leanZ * sy;
+    const leanGz = inst.leanX * sy + inst.leanZ * cy;
+    const leanSx = leanGx * cam.ppu;
+    const leanSy = leanGz * Math.sin(cam.pitch) * cam.ppu;
+    const wobblePx = inst.wobbleAmp * cam.ppu;
+
+    const unitPx = (a.worldWidth * inst.scale / a.finished.resolution) * cam.ppu;
+    const layerWorld = (a.worldHeight * inst.scale * inst.squash * explodeMul) / N;
+    const gapPx = layerWorld * Math.cos(cam.pitch) * cam.ppu;
+    const sub = explodeMul > 1.15 ? 1 : Math.max(1, Math.min(8, Math.ceil(gapPx)));
+    const localYaw = cam.yaw + inst.heading;
+
+    // 1) ドット絵になった層（0 .. k-1）
+    if (k > 0) {
+      gl.useProgram(this.stackProg);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, a.tex);
+      gl.uniform1i(this.su.u_tex, 0);
+      gl.uniform2f(this.su.u_viewport, W, H);
+      gl.uniform2f(this.su.u_baseCenter, bx, by);
+      gl.uniform1f(this.su.u_res, a.finished.resolution);
+      gl.uniform1i(this.su.u_sub, sub);
+      gl.uniform1f(this.su.u_layerWorld, layerWorld);
+      gl.uniform1f(this.su.u_slices, N);
+      gl.uniform1f(this.su.u_unitPx, unitPx);
+      gl.uniform1f(this.su.u_worldPpu, cam.ppu);
+      gl.uniform1f(this.su.u_yaw, localYaw);
+      gl.uniform1f(this.su.u_pitch, cam.pitch);
+      gl.uniform2f(this.su.u_leanScreen, leanSx, leanSy);
+      gl.uniform1f(this.su.u_wobbleAmp, wobblePx);
+      gl.uniform1f(this.su.u_wobblePhase, inst.wobblePhase);
+      gl.uniform1i(this.su.u_shadow, 0);
+      gl.uniform1f(this.su.u_shade, 0.32);
+      gl.uniform1f(this.su.u_flashLayer, k - 1);
+      gl.uniform1f(this.su.u_flash, k < N ? 0.85 * (1 - (kf - k)) : 0);
+      gl.bindVertexArray(this.emptyVao);
+
+      const instCount = k * sub;
+      if (outlineOn) {
+        const d = Math.max(1, Math.round(Math.min(3, unitPx)));
+        gl.blendFunc(gl.ONE, gl.ZERO);
+        gl.uniform4f(this.su.u_outline, 0.08, 0.07, 0.12, 1);
+        for (const [ox, oy] of [[d, 0], [-d, 0], [0, d], [0, -d]]) {
+          gl.uniform2f(this.su.u_offset, ox, oy);
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, instCount);
+        }
+        gl.uniform4f(this.su.u_outline, 0, 0, 0, 0);
+      } else {
+        gl.uniform4f(this.su.u_outline, 0, 0, 0, 0);
+      }
+      gl.uniform2f(this.su.u_offset, 0, 0);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, instCount);
+      gl.bindVertexArray(null);
+    }
+
+    // 2) まだ実物3DGS（ガウシアン）のままの層（k .. N-1）
+    if (k < N && a.gs.count > 0) {
+      const gs = a.gs;
+      const scaleWorld = (a.worldWidth * inst.scale) / gs.region.width;
+      const dir = GaussianStackRenderer.dirFor(localYaw);
+      gl.useProgram(this.gsProg);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, a.gsTex);
+      gl.uniform1i(this.gu.u_tex, 0);
+      gl.uniform1f(this.gu.u_regionW, gs.region.width);
+      gl.uniform1f(this.gu.u_scaleWorld, scaleWorld);
+      gl.uniform2f(this.gu.u_viewport, W, H);
+      gl.uniform2f(this.gu.u_baseCenter, bx, by);
+      gl.uniform1f(this.gu.u_worldPpu, cam.ppu);
+      gl.uniform1f(this.gu.u_layerWorld, layerWorld);
+      gl.uniform1f(this.gu.u_slices, N);
+      gl.uniform1f(this.gu.u_yaw, localYaw);
+      gl.uniform1f(this.gu.u_pitch, cam.pitch);
+      gl.uniform1f(this.gu.u_thick, explodeMul > 1.15 ? 0.35 : 0.95);
+      gl.uniform1f(this.gu.u_shade, 0.25);
+      gl.uniform2f(this.gu.u_leanScreen, leanSx, leanSy);
+      gl.uniform1f(this.gu.u_wobbleAmp, wobblePx);
+      gl.uniform1f(this.gu.u_wobblePhase, inst.wobblePhase);
+
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.bindVertexArray(this.gsVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, a.gsOrderBuf);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribDivisor(1, 1);
+
+      const dirBase = dir * gs.count;
+      for (let g = 0; g < gs.groupLayer.length; g++) {
+        if (gs.groupLayer[g] < k) continue;
+        const start = gs.groups[g], cnt = gs.groups[g + 1] - start;
+        if (cnt <= 0) continue;
+        gl.uniform1ui(this.gu.u_base, start);
+        gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_SHORT, 0, (dirBase + start) * 2);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, cnt);
+      }
+      gl.bindVertexArray(null);
+    }
+
+    // 3) 変身中のスキャンライン枠
+    if (kf > 0.01 && kf < N - 0.01) {
+      const r = a.worldWidth * inst.scale * 0.52;
+      const h = kf * layerWorld;
+      const u = kf / N;
+      const jx = leanSx * u * u, jy = leanSy * u * u;
+      const c = Math.cos(localYaw), s = Math.sin(localYaw), sp = Math.sin(cam.pitch), cp = Math.cos(cam.pitch);
+      const corners: [number, number][] = [[-r, -r], [r, -r], [r, r], [-r, r]];
+      const pts = corners.map(([ux, uz]) => {
+        const gx = ux * c - uz * s, gz = ux * s + uz * c;
+        return [bx + gx * cam.ppu + jx, by + (gz * sp - h * cp) * cam.ppu + jy] as [number, number];
+      });
+      const lineVerts: number[] = [];
+      for (let i = 0; i < 4; i++) {
+        const p0 = pts[i], p1 = pts[(i + 1) % 4];
+        lineVerts.push(p0[0], p0[1], 0.4, 0.95, 1.0, 0.95, p1[0], p1[1], 0.4, 0.95, 1.0, 0.95);
+      }
+      this.drawPolys(W, H, lineVerts, gl.LINES);
+    }
+  }
+
+  private drawParticles(W: number, H: number, cam: WorldCamera, particles: WorldParticle[]) {
+    const verts: number[] = [];
+    for (const p of particles) {
+      const alpha = Math.max(0, Math.min(1, p.life / p.maxLife));
+      const [sx, sy] = this.project(p.x, p.y, p.z, cam, W, H);
+      const r = Math.max(1.5, p.size * cam.ppu * 0.5);
+      const [cr, cg, cb] = p.color;
+      verts.push(
+        sx - r, sy - r, cr, cg, cb, alpha,
+        sx + r, sy - r, cr, cg, cb, alpha,
+        sx + r, sy + r, cr, cg, cb, alpha,
+        sx - r, sy - r, cr, cg, cb, alpha,
+        sx + r, sy + r, cr, cg, cb, alpha,
+        sx - r, sy + r, cr, cg, cb, alpha,
+      );
+    }
+    this.drawPolys(W, H, verts, this.gl.TRIANGLES);
+  }
+}
+
+// ---------------- 内蔵モデルのクリーン直立化 ＆ スター生成 ----------------
+const tiltOf = (x: number, z: number): Q => quatMul(quatAxisAngle(0, 0, 1, z), quatAxisAngle(1, 0, 0, x));
+
+function stripAndUntilt(raw: SplatData, tilt: Q, dropTail: number, extraYaw = 0): SplatData {
+  const n = Math.max(1, raw.count - dropTail);
+  const inv: Q = [tilt[0], -tilt[1], -tilt[2], -tilt[3]];
+  const rotQ = extraYaw ? quatMul(quatAxisAngle(0, 1, 0, extraYaw), inv) : inv;
+  const out: SplatData = {
+    count: n,
+    positions: new Float32Array(n * 3),
+    scales: raw.scales.slice(0, n * 3),
+    rotations: new Float32Array(n * 4),
+    colors: raw.colors.slice(0, n * 4),
+  };
+  for (let i = 0; i < n; i++) {
+    const p = quatRotate(rotQ, [
+      raw.positions[i * 3] - OFFSET[0],
+      raw.positions[i * 3 + 1] - OFFSET[1],
+      raw.positions[i * 3 + 2] - OFFSET[2],
+    ]);
+    out.positions[i * 3] = p[0];
+    out.positions[i * 3 + 1] = p[1];
+    out.positions[i * 3 + 2] = p[2];
+    const q = quatMul(rotQ, [raw.rotations[i * 4], raw.rotations[i * 4 + 1], raw.rotations[i * 4 + 2], raw.rotations[i * 4 + 3]]);
+    out.rotations.set(q, i * 4);
+  }
+  return out;
+}
+
+function makeStarSplat(): SplatData {
+  const r = rng(99);
+  const b = new Builder();
+  for (let i = 0; i < 2400; i++) {
+    const arm = i % 5;
+    const baseAng = (arm / 5) * Math.PI * 2 - Math.PI / 2;
+    const u = Math.pow(r(), 0.7);
+    const spread = (1 - u) * 0.16;
+    const px = Math.cos(baseAng) * u * 0.42 + (r() - 0.5) * spread;
+    const py = 0.45 + Math.sin(baseAng) * u * 0.42 + (r() - 0.5) * spread;
+    const pz = (r() - 0.5) * (1 - u) * 0.22;
+    const bright = 0.88 + r() * 0.12;
+    b.add([px, py, pz], [0.022, 0.022, 0.016], [1, 0, 0, 0], [1.0 * bright, 0.84 * bright, 0.2 * bright, 0.98]);
+  }
+  return b.build([1, 0, 0, 0], [0, 0, 0]);
+}
+
+export async function loadBuiltinWorldAssets(
+  world: WorldRenderer,
+  palette: PaletteMode,
+  onProgress: (label: string, p: number) => void,
+): Promise<Record<string, WorldAsset>> {
+  const specs: { id: string; label: string; make: () => SplatData; slices: number; res: number; width: number }[] = [
+    { id: 'car', label: '車', make: () => stripAndUntilt(makeCar(), tiltOf(0.2, 0.22), 5880 + 3150, -Math.PI / 2), slices: 26, res: 56, width: 1.55 },
+    { id: 'house', label: '家', make: () => stripAndUntilt(makeHouse(), tiltOf(0.28, -0.18), 6750 + 3150), slices: 36, res: 64, width: 2.5 },
+    { id: 'tree', label: '木', make: () => stripAndUntilt(makeTree(), TILT, 6000 + 3150), slices: 36, res: 56, width: 2.2 },
+    { id: 'mushroom', label: 'キノコ', make: () => stripAndUntilt(makeMushroom(), tiltOf(-0.25, 0.3), 4320 + 3150), slices: 28, res: 48, width: 1.45 },
+    { id: 'chest', label: '宝箱', make: () => stripAndUntilt(makeChest(), tiltOf(-0.3, -0.25), 5070 + 3150), slices: 24, res: 48, width: 1.2 },
+    { id: 'cactus', label: 'サボテン', make: () => stripAndUntilt(makeCactus(), tiltOf(0.32, 0.15), 3630 + 3150), slices: 30, res: 48, width: 1.25 },
+    { id: 'cube', label: '立方体', make: () => stripAndUntilt(makeCube(), TILT, 7000 + 3150), slices: 24, res: 40, width: 1.1 },
+    { id: 'star', label: 'スター', make: makeStarSplat, slices: 20, res: 36, width: 0.85 },
+  ];
+
+  const out: Record<string, WorldAsset> = {};
+  for (let i = 0; i < specs.length; i++) {
+    const s = specs[i];
+    onProgress(`「${s.label}」を輪切りに焼き込み中…`, i / specs.length);
+    await new Promise((r) => setTimeout(r, 10));
+    const d = s.make();
+    const st = computeStats(d);
+    out[s.id] = await world.buildAsset(s.id, s.label, d, I3(), st.center as V3, null, {
+      slices: s.slices, resolution: s.res, targetWidth: s.width, palette,
+    });
+  }
+  onProgress('箱庭の準備が完了しました！', 1);
+  return out;
+}

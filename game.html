@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Splat Stack World — 実物3DGS ⇄ 2.5Dドット箱庭ドライブ＆ジオラマ</title>
+  <meta name="description" content="3D Gaussian Splatting（実物スキャン）の世界を走り回り、スキャン波でドット絵のスプライトスタックへリアルタイム変身させる2.5D箱庭ゲーム＆ジオラマメーカー。" />
+  <meta property="og:title" content="Splat Stack World — 3DGS ⇄ 2.5Dドット箱庭ゲーム" />
+  <meta property="og:description" content="スキャン波を撃つとリアルな3DGSが下からドット絵に変身！自分の.ply/.spzデータもそのまま自機や建物にして遊べる2.5D箱庭デモ。" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://hacchake.github.io/splat-stack/game.html" />
+  <meta name="twitter:card" content="summary" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Cpolygon points='32,48 54,37 32,26 10,37' fill='%236fd3ff' opacity='0.55'/%3E%3Cpolygon points='32,40 54,29 32,18 10,29' fill='%236fd3ff' opacity='0.85'/%3E%3Cpolygon points='32,32 54,21 32,10 10,21' fill='%23ffb547'/%3E%3C/svg%3E" />
+</head>
+<body>
+  <div id="game-app">
+    <canvas id="world-gl"></canvas>
+
+    <!-- 上部バー：モード切替・テーマ切替・Splat Stack本体へのリンク -->
+    <header id="top-bar">
+      <div class="brand">
+        <span class="badge">2.5D DEMO</span>
+        <strong>Splat Stack World</strong>
+      </div>
+
+      <div class="seg" id="play-modes">
+        <button data-mode="drive" class="on">🚗 ドライブ</button>
+        <button data-mode="rally">🏁 30秒ラリー</button>
+        <button data-mode="diorama">🏡 ジオラマ編集</button>
+      </div>
+
+      <div class="top-actions">
+        <select id="theme-select" title="世界のドット絵パレットを切り替え">
+          <option value="auto" selected>🎨 標準16色</option>
+          <option value="pico8">🕹️ PICO-8風</option>
+          <option value="nes">👾 ファミコン風</option>
+          <option value="gb">🟩 ゲームボーイ風</option>
+          <option value="sweetie16">🍬 Sweetie 16</option>
+          <option value="endesga32">🌅 ENDESGA 32</option>
+        </select>
+        <button id="btn-rec" class="rec-btn" title="箱庭が1回転しながら変身する完全ループMP4動画を書き出します">🎥 ループ録画</button>
+        <a href="./index.html" class="tool-link" title="スキャンデータの詳細な変換・編集・書き出しツールを開く">🔧 Splat Stack 本体へ</a>
+      </div>
+    </header>
+
+    <!-- スコア・状態HUD -->
+    <div id="status-pill">
+      <span id="stat-pixel">ドット化率 0%</span>
+      <span class="sep">｜</span>
+      <span id="stat-extra">体当たりで層が揺れる！スペースで次元スキャン波</span>
+    </div>
+
+    <!-- ラリーモード用バナー -->
+    <div id="rally-hud" hidden>
+      <div class="rally-item"><span class="lbl">残り時間</span><strong id="rally-time">30.0s</strong></div>
+      <div class="rally-item"><span class="lbl">ドット変身</span><strong id="rally-converted">0 / 0</strong></div>
+      <div class="rally-item"><span class="lbl">スター回収</span><strong id="rally-stars">0 / 0</strong></div>
+      <div class="rally-item"><span class="lbl">スコア</span><strong id="rally-score">0</strong></div>
+    </div>
+
+    <!-- ラリー結果モーダル -->
+    <div id="rally-result" hidden>
+      <div class="card">
+        <h2 id="res-title">🎉 コンプリート！</h2>
+        <p id="res-detail"></p>
+        <div class="btns">
+          <button id="res-retry" class="primary">もう一度挑戦</button>
+          <button id="res-free">フリードライブに戻る</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ジオラマ編集バー（ジオラマモード時のみ表示） -->
+    <div id="diorama-bar" hidden>
+      <div class="bar-row">
+        <span class="bar-lbl">クリックで配置：</span>
+        <div class="prop-list" id="prop-buttons">
+          <button data-prop="house" class="on">🏠 家</button>
+          <button data-prop="tree">🌳 木</button>
+          <button data-prop="mushroom">🍄 キノコ</button>
+          <button data-prop="chest">💎 宝箱</button>
+          <button data-prop="cactus">🌵 サボテン</button>
+          <button data-prop="cube">🎲 立方体</button>
+          <button data-prop="erase" class="danger">🗑️ 消す</button>
+        </div>
+      </div>
+      <div class="bar-row opts">
+        <label class="chk"><input type="checkbox" id="chk-autodrive" checked /> 🚗 車を自動運転させる</label>
+        <label class="chk"><input type="checkbox" id="chk-turntable" checked /> 🔄 台座をゆっくり回す</label>
+        <button id="btn-reset-map">初期配置に戻す</button>
+        <button id="btn-clear-map">更地にする</button>
+      </div>
+    </div>
+
+    <!-- 右側クイックパネル：一括変身・スライス分解・自分のスキャン読込 -->
+    <aside id="quick-box">
+      <button id="btn-wave-pixel" class="pulse-btn">⚡ 次元スキャン波（ドット化）</button>
+      <button id="btn-wave-3dgs" class="sub-btn">🌫️ 実物3DGSに戻す波</button>
+      <div class="mini-slider">
+        <span>層のすき間（分解）</span>
+        <input id="explode-range" type="range" min="1" max="3" step="0.05" value="1" />
+      </div>
+      <label class="chk"><input type="checkbox" id="chk-outline" checked /> 輪郭線くっきり</label>
+      <label class="upload-btn" title="自分の .ply / .splat / .spz / .vox / PNGシートを読み込んで自機や建物にします">
+        📦 自分のスキャンを召喚
+        <input id="custom-file" type="file" accept=".ply,.splat,.spz,.vox,.png,.zip" />
+      </label>
+    </aside>
+
+    <!-- カスタムスキャン召喚時の選択モーダル -->
+    <div id="summon-modal" hidden>
+      <div class="card">
+        <h3>✨ スキャンデータを変換しました！</h3>
+        <p id="summon-name"></p>
+        <div class="btns">
+          <button id="summon-player" class="primary">🚗 自機（乗り物）にする</button>
+          <button id="summon-prop">🏛️ 箱庭の中央に飾る</button>
+        </div>
+        <div class="btns sub-btns">
+          <button id="summon-rot-x">向き補正：X軸+90°</button>
+          <button id="summon-rot-z">向き補正：Z軸+90°</button>
+          <button id="summon-flip">上下反転</button>
+          <button id="summon-close">閉じる</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- スマホ・マウス兼用の操作パッド（ドライブ／ラリー中） -->
+    <div id="touch-controls">
+      <div id="stick-zone" title="ドラッグして運転">
+        <div id="stick-base"><div id="stick-knob"></div></div>
+      </div>
+      <div id="action-btns">
+        <button id="act-jump">⬆️ ジャンプ<kbd>E</kbd></button>
+        <button id="act-boost">🔥 ダッシュ<kbd>Shift</kbd></button>
+        <button id="act-pulse" class="accent">⚡ スキャン波<kbd>Space</kbd></button>
+      </div>
+    </div>
+
+    <div id="controls-hint">
+      WASD / 矢印：運転 ｜ Space：次元スキャン波（3DGS⇄ドット変身） ｜ E：ジャンプ ｜ Shift：ダッシュ ｜ 画面ドラッグ：カメラ回転 ｜ ホイール：ズーム ｜ .ply/.spzドロップ対応
+    </div>
+
+    <!-- ドロップ案内・進捗・トースト -->
+    <div id="drop-overlay" hidden><div>ここにドロップして箱庭へ召喚！（.ply / .splat / .spz / .vox / .png）</div></div>
+    <div id="loading-overlay">
+      <div class="loader-card">
+        <div class="loader-title">Splat Stack World を構築中…</div>
+        <div class="loader-sub" id="loader-label">3Dガウシアンモデルを輪切りに焼き込んでいます</div>
+        <div class="bar"><div class="fill" id="loader-fill"></div></div>
+      </div>
+    </div>
+    <div id="game-toast" hidden></div>
+  </div>
+  <script type="module" src="/src/game.ts"></script>
+</body>
+</html>

@@ -4,7 +4,9 @@
 水平に輪切りしてスプライトスタッキング用のスライス画像に変換し、ブラウザでくるくる回せるビューアです。
 「実物スキャン → ドット絵の2.5Dオブジェクトに変身」する様子を、そのままX用の動画に書き出せます。
 
-- **今すぐブラウザで試す**：https://hacchake.github.io/splat-stack/
+- **今すぐブラウザで試す（変換・編集ツール）**：https://hacchake.github.io/splat-stack/
+- **🎮 2.5D箱庭ゲーム＆ジオラマデモ（Splat Stack World）**：https://hacchake.github.io/splat-stack/game.html
+  - 実物3DGSスキャンの街を車で走り回り、**次元スキャン波**でリアルタイムにドット絵スプライトスタックへ変身させる体験型デモ＆ミニチュア箱庭メーカーです（ぶつかるとスライス層がバネのように揺れる物理演出、30秒ラリー、自分の `.ply / .spz / .vox` 召喚、完全ループMP4録画に対応。ローカル起動時は http://localhost:5173/game.html または画面右上のバナーから開けます）
 - **自動デモ付きリンク**（読み込み → 水平合わせ → ゴミ取り → 焼き込みまで自動実行します）
   - 木（3分割比較）：https://hacchake.github.io/splat-stack/?demo=tree
   - 家（ゲームボーイ風・左右比較）：https://hacchake.github.io/splat-stack/?demo=house&preset=gb&view=split
