@@ -8,6 +8,10 @@ import { Builder, OFFSET, TILT, quatAxisAngle, quatMul, quatRotate, rng, type Q 
 import { makeCube, makeTree } from './dummy';
 import { makeCar, makeHouse, makeMushroom, makeChest, makeCactus } from './dummy2';
 import { I3, type M3, type V3 } from './math';
+import {
+  makeSlime, makeBat, makeGolem, makeUrchin, makeEyeball, makeBomb, makeGhost, makeCrystal, makeSprout,
+  makeJelly, makeImp, makeCrab, makeSnail, makeFrog, makeWisp, makeMage, makeKingSlime, makeHeart, makeMagnet,
+} from './monsters';
 
 export interface WorldAsset {
   id: string;
@@ -94,7 +98,8 @@ export interface WorldInstance {
   vx?: number;
   vz?: number;
   aiType?: 'chaser' | 'charger' | 'hopper' | 'boss' | 'shooter' | 'splitter'
-    | 'swarm' | 'bomber' | 'healer' | 'blinker' | 'spreader' | 'elite';
+    | 'swarm' | 'bomber' | 'healer' | 'blinker' | 'spreader' | 'elite'
+    | 'tank' | 'summoner' | 'sniper' | 'orbiter' | 'mineLayer' | 'leaper' | 'wisp';
   aiTimer?: number;
 }
 
@@ -583,6 +588,8 @@ export class WorldRenderer {
     manageTiming?: boolean;
     /** 'field' のときは円形台座ではなく、カメラ周囲に無限に続くスクロール地面を描く */
     ground?: 'island' | 'field';
+    /** 'field' のときのフィールドの広さ（中心から端までの距離）。省略時は無限 */
+    fieldHalf?: number;
   }): WorldRenderStats {
     const gl = this.gl;
     const { width: W, height: H, cam } = params;
@@ -601,7 +608,7 @@ export class WorldRenderer {
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
     // 1) 立体ジオラマ台座（バトルはスクロールする無限フィールド）
-    if (params.ground === 'field') this.drawScrollField(W, H, cam, params.islandPalette);
+    if (params.ground === 'field') this.drawScrollField(W, H, cam, params.islandPalette, params.fieldHalf);
     else this.drawDioramaIsland(W, H, cam, params.islandPalette);
 
     // 1.5) 敵・ボスの足元サークルリング
@@ -749,6 +756,7 @@ export class WorldRenderer {
   private drawScrollField(
     W: number, H: number, cam: WorldCamera,
     pal: { grass1: [number, number, number]; grass2: [number, number, number]; road: [number, number, number]; cliff: [number, number, number] },
+    fieldHalf?: number,
   ) {
     const corners = [
       this.unprojectGround(0, 0, cam, W, H), this.unprojectGround(W, 0, cam, W, H),
@@ -781,10 +789,21 @@ export class WorldRenderer {
         const a = ((j - j0) * nx + (i - i0)) * 2;
         const b = a + 2, c = a + nx * 2, d = c + 2;
         const h = hash(i, j);
+        // 有限フィールド：外側は描かず、境界の1マスは崖（輪切りの地層っぽい縁）
+        let edge = false;
+        if (fieldHalf !== undefined) {
+          const lim = Math.round(fieldHalf / T);
+          const out = i < -lim || i >= lim || j < -lim || j >= lim;
+          if (out) {
+            const near = i >= -lim - 1 && i < lim + 1 && j >= -lim - 1 && j < lim + 1;
+            if (!near) continue;
+            edge = true;
+          }
+        }
         // 数十タイルごとに縦横に走る土の小道
         const isRoad = ((i % 24) + 24) % 24 < 2 || ((j % 30) + 30) % 30 < 2;
-        const col = isRoad ? pal.road : ((i + j) & 1) ? pal.grass1 : pal.grass2;
-        const k = 0.94 + h * 0.1 - (!isRoad && h > 0.93 ? 0.12 : 0);
+        const col = edge ? pal.cliff : isRoad ? pal.road : ((i + j) & 1) ? pal.grass1 : pal.grass2;
+        const k = edge ? 0.7 + h * 0.15 : 0.94 + h * 0.1 - (!isRoad && h > 0.93 ? 0.12 : 0);
         const r = col[0] * k, g = col[1] * k, bl = col[2] * k;
         verts.push(
           pts[a], pts[a + 1], r, g, bl, 1, pts[b], pts[b + 1], r, g, bl, 1, pts[d], pts[d + 1], r, g, bl, 1,
@@ -1146,6 +1165,32 @@ export async function loadBuiltinWorldAssets(
     { id: 'cactus', label: 'サボテン', make: () => stripAndUntilt(makeCactus(), tiltOf(0.32, 0.15), 3630 + 3150), slices: 30, res: 48, width: 1.25 },
     { id: 'cube', label: '立方体', make: () => stripAndUntilt(makeCube(), TILT, 7000 + 3150), slices: 24, res: 40, width: 1.1 },
     { id: 'star', label: 'スター', make: makeStarSplat, slices: 20, res: 36, width: 0.85 },
+    // ---- 敵モンスター専用（地上オブジェクト・自機とは別の見た目） ----
+    { id: 'm_slime', label: 'スライム', make: () => makeSlime(), slices: 20, res: 40, width: 1.15 },
+    { id: 'm_slime_blue', label: '青スライム', make: () => makeSlime([0.3, 0.6, 1, 0.92], 21), slices: 20, res: 40, width: 1.15 },
+    { id: 'm_bat', label: 'コウモリ', make: makeBat, slices: 20, res: 40, width: 1.3 },
+    { id: 'm_golem', label: 'ゴーレム', make: () => makeGolem(), slices: 26, res: 44, width: 1.6 },
+    { id: 'm_urchin', label: 'トゲボール', make: makeUrchin, slices: 22, res: 40, width: 1.25 },
+    { id: 'm_eye', label: '目玉', make: () => makeEyeball(), slices: 24, res: 40, width: 1.0 },
+    { id: 'm_eye_red', label: '赤目玉', make: () => makeEyeball([0.95, 0.15, 0.15, 1], 22), slices: 24, res: 40, width: 1.0 },
+    { id: 'm_bomb', label: 'ボム', make: makeBomb, slices: 22, res: 40, width: 1.0 },
+    { id: 'm_ghost', label: 'ゴースト', make: makeGhost, slices: 22, res: 40, width: 0.95 },
+    { id: 'm_crystal', label: 'クリスタル', make: makeCrystal, slices: 24, res: 40, width: 0.9 },
+    { id: 'm_sprout', label: 'スプラウト', make: makeSprout, slices: 22, res: 40, width: 1.0 },
+    { id: 'm_jelly', label: 'ゼリー', make: makeJelly, slices: 20, res: 40, width: 1.0 },
+    { id: 'm_imp', label: 'インプ', make: makeImp, slices: 22, res: 40, width: 1.15 },
+    { id: 'm_crab', label: 'カニ', make: makeCrab, slices: 20, res: 40, width: 1.5 },
+    { id: 'm_snail', label: 'カタツムリ', make: makeSnail, slices: 22, res: 40, width: 0.9 },
+    { id: 'm_frog', label: 'カエル', make: makeFrog, slices: 20, res: 40, width: 1.25 },
+    { id: 'm_wisp', label: 'ウィスプ', make: makeWisp, slices: 22, res: 40, width: 0.8 },
+    { id: 'm_mage', label: 'メイジ', make: makeMage, slices: 26, res: 44, width: 1.1 },
+    { id: 'm_king', label: 'キングスライム', make: () => makeKingSlime(), slices: 24, res: 44, width: 1.35 },
+    { id: 'b_king', label: '魔王スライム', make: () => makeKingSlime([0.6, 0.25, 0.85, 0.94], [0.3, 1, 0.5, 1], 40), slices: 28, res: 52, width: 1.4 },
+    { id: 'b_golem', label: '溶岩ゴーレム', make: () => makeGolem([0.28, 0.2, 0.2, 1], [1, 0.5, 0.1, 1], 41), slices: 30, res: 52, width: 1.6 },
+    { id: 'b_eye', label: '邪眼', make: () => makeEyeball([0.95, 0.1, 0.2, 1], 42), slices: 28, res: 52, width: 1.1 },
+    // ---- アイテム専用 ----
+    { id: 'i_heart', label: 'ハート', make: makeHeart, slices: 18, res: 36, width: 0.8 },
+    { id: 'i_magnet', label: 'マグネット', make: makeMagnet, slices: 18, res: 36, width: 0.8 },
   ];
 
   const out: Record<string, WorldAsset> = {};

@@ -227,7 +227,7 @@ interface Puddle { x: number; z: number; r: number; life: number; maxLife: numbe
 interface Delayed { t: number; fn: () => void }
 
 /** 敵の3DGS弾 */
-interface Projectile { x: number; z: number; vx: number; vz: number; life: number }
+interface Projectile { x: number; z: number; vx: number; vz: number; life: number; kind?: 'bullet' | 'snipe' | 'mine' }
 /** ボス着地の衝撃波リング（ジャンプで回避） */
 interface Hazard { x: number; z: number; r: number; maxR: number; speed: number; hitDone: boolean }
 /** 変換の瞬間に輪切り面が弾け飛ぶ演出 */
@@ -281,7 +281,7 @@ const BIOMES: Biome[] = [
   {
     name: '🏜️ 砂漠ステージ',
     pal: { grass1: [0.8, 0.67, 0.42], grass2: [0.74, 0.6, 0.37], road: [0.56, 0.41, 0.28], cliff: [0.5, 0.36, 0.24] },
-    decor: ['cactus', 'cactus', 'chest', 'cube'],
+    decor: ['cactus', 'cactus', 'house', 'cube'],
   },
   {
     name: '❄️ 雪原ステージ',
@@ -291,13 +291,28 @@ const BIOMES: Biome[] = [
   {
     name: '🌌 電脳ステージ',
     pal: { grass1: [0.11, 0.1, 0.24], grass2: [0.15, 0.12, 0.31], road: [0.16, 0.55, 0.75], cliff: [0.1, 0.08, 0.2] },
-    decor: ['cube', 'cube', 'chest', 'mushroom'],
+    decor: ['cube', 'cube', 'house', 'tree'],
   },
 ];
 const CHUNK = 10;
 const chunks = new Map<string, WorldInstance[]>();
 /** 画面の端までの距離（ワールド単位）。敵の湧き位置・消去距離に使う */
 let viewR = 14;
+/** バトルのフィールドは有限：中心から ±FIELD_HALF の正方形 */
+const FIELD_HALF = 60;
+function clampField(v: number, margin = 0.5) {
+  const m = FIELD_HALF - margin;
+  return Math.max(-m, Math.min(m, v));
+}
+/** (px,pz) から角度 a・距離 r の点。フィールド外なら角度を回して中に収まる点を探す */
+function spawnPointAround(px: number, pz: number, r: number, a: number): [number, number] {
+  for (let k = 0; k < 12; k++) {
+    const aa = a + k * 2.39996;
+    const x = px + Math.cos(aa) * r, z = pz + Math.sin(aa) * r;
+    if (Math.abs(x) < FIELD_HALF - 1 && Math.abs(z) < FIELD_HALF - 1) return [x, z];
+  }
+  return [clampField(px + Math.cos(a) * r, 1), clampField(pz + Math.sin(a) * r, 1)];
+}
 
 const cam: WorldCamera = {
   x: 0,
@@ -309,9 +324,9 @@ const cam: WorldCamera = {
 let zoomMul = 1.0;
 
 const BOSS_NAMES: Record<string, string> = {
-  house: '⚠️ 巨大3DGSフォートレス',
-  tree: '⚠️ 巨大エルダートゥリー',
-  chest: '⚠️ 巨大3DGSミミック',
+  b_king: '⚠️ 魔王スライム',
+  b_golem: '⚠️ 溶岩ゴーレム',
+  b_eye: '⚠️ 巨大邪眼',
 };
 
 const game = {
@@ -361,7 +376,7 @@ const game = {
   totalSavedBytes: 0,
   combo: 0,
   comboTimer: 0,
-  nova: 100, // 開幕から1発撃てるように100%スタート！
+  nova: 60, // 開幕は60%（回復は遅め）
   overloadLimitMB: 80,
   overloadGrace: 0,
   battleOver: false,
@@ -492,8 +507,8 @@ function dropStar(x: number, z: number) {
 // ---------------- 回復・全回収アイテム ----------------
 type ItemKind = 'heal' | 'magnet';
 const ITEM_INFO: Record<ItemKind, { kind: string; scale: number; ring: [number, number, number, number]; icon: string }> = {
-  heal: { kind: 'mushroom', scale: 0.62, ring: [1.0, 0.36, 0.55, 0.95], icon: '❤️' },
-  magnet: { kind: 'cube', scale: 0.5, ring: [0.36, 0.9, 1.0, 0.95], icon: '🧲' },
+  heal: { kind: 'i_heart', scale: 1.0, ring: [1.0, 0.36, 0.55, 0.95], icon: '❤️' },
+  magnet: { kind: 'i_magnet', scale: 1.0, ring: [0.36, 0.9, 1.0, 0.95], icon: '🧲' },
 };
 
 function dropItem(item: ItemKind, x: number, z: number) {
@@ -584,7 +599,7 @@ function startBattle() {
   game.totalSavedBytes = 0;
   game.combo = 0;
   game.comboTimer = 0;
-  game.nova = 100;
+  game.nova = 60;
   game.overloadLimitMB = 80;
   game.overloadGrace = 0;
   game.battleOver = false;
@@ -670,6 +685,7 @@ function updateChunks(px: number, pz: number) {
         const x = (i + 0.1 + hash3(i, j, k * 3 + 11) * 0.8) * CHUNK;
         const z = (j + 0.1 + hash3(i, j, k * 3 + 12) * 0.8) * CHUNK;
         if (Math.hypot(x - px, z - pz) < 4) continue;
+        if (Math.abs(x) > FIELD_HALF - 1.5 || Math.abs(z) > FIELD_HALF - 1.5) continue;
         const kind = decor[Math.floor(hash3(i, j, k * 3 + 13) * decor.length) % decor.length];
         if (!assets[kind]) continue;
         const inst = makeInstance(kind, x, z, hash3(i, j, k + 40) * Math.PI * 2, 0, 0.95 + hash3(i, j, k + 50) * 0.35);
@@ -747,8 +763,8 @@ function beginWave(n: number) {
   }
 }
 
-function fireProjectile(x: number, z: number, dx: number, dz: number, speed: number) {
-  projectiles.push({ x, z, vx: dx * speed, vz: dz * speed, life: 4.0 });
+function fireProjectile(x: number, z: number, dx: number, dz: number, speed: number, kind: 'bullet' | 'snipe' = 'bullet') {
+  projectiles.push({ x, z, vx: dx * speed, vz: dz * speed, life: kind === 'snipe' ? 2.0 : 4.0, kind });
 }
 
 function addSliceBurst(inst: WorldInstance, toStyle: 'gstack' | 'stack') {
@@ -828,13 +844,12 @@ function spawnEnemy(forceAngle?: number, asBoss = false) {
   // スクロールステージ：画面のすぐ外側（自機中心）から湧く。ボスは少し内側に登場
   const spawnR = asBoss ? viewR * 0.72 : viewR + 1.2;
   const px = game.player?.x ?? 0, pz = game.player?.z ?? 0;
-  const x = px + Math.cos(ang) * spawnR;
-  const z = pz + Math.sin(ang) * spawnR;
+  const [x, z] = spawnPointAround(px, pz, spawnR, ang);
 
   if (asBoss) {
-    const bossKinds = ['house', 'tree', 'chest'];
+    const bossKinds = ['b_king', 'b_golem', 'b_eye'];
     const kind = bossKinds[Math.floor(game.wave / 3 - 1 + bossKinds.length) % bossKinds.length];
-    const scale = kind === 'chest' ? 2.25 : 1.85;
+    const scale = kind === 'b_eye' ? 2.3 : 2.0;
     const hp = 320 + game.wave * 90;
     game.bossAlive = true;
     const b = makeInstance(kind, x, z, ang + Math.PI, 0, scale);
@@ -858,12 +873,13 @@ function spawnEnemy(forceAngle?: number, asBoss = false) {
 
   // WAVEが進むほど出現する敵の種類が増える（重み付き抽選）
   const w = game.wave;
-  const table: [EnemyType, number][] = [['hopper', 30], ['chaser', 30]];
-  if (w >= 2) table.push(['charger', 13], ['shooter', 12]);
-  if (w >= 3) table.push(['bomber', 10]);
-  if (w >= 4) table.push(['splitter', 10], ['healer', 6]);
-  if (w >= 5) table.push(['blinker', 9]);
-  if (w >= 7) table.push(['spreader', 8]);
+  const table: [EnemyType, number][] = [['hopper', 26], ['chaser', 26], ['wisp', 10]];
+  if (w >= 2) table.push(['charger', 12], ['shooter', 11], ['orbiter', 8]);
+  if (w >= 3) table.push(['bomber', 9], ['leaper', 9]);
+  if (w >= 4) table.push(['splitter', 9], ['healer', 5], ['tank', 6]);
+  if (w >= 5) table.push(['blinker', 8], ['mineLayer', 7]);
+  if (w >= 6) table.push(['sniper', 7], ['summoner', 5]);
+  if (w >= 7) table.push(['spreader', 7]);
   let total = 0;
   for (const [, wt] of table) total += wt;
   let r = Math.random() * total;
@@ -879,29 +895,37 @@ function spawnEnemy(forceAngle?: number, asBoss = false) {
 }
 
 type EnemyType = 'hopper' | 'chaser' | 'charger' | 'shooter' | 'splitter'
-  | 'swarm' | 'bomber' | 'healer' | 'blinker' | 'spreader' | 'elite';
+  | 'swarm' | 'bomber' | 'healer' | 'blinker' | 'spreader' | 'elite'
+  | 'tank' | 'summoner' | 'sniper' | 'orbiter' | 'mineLayer' | 'leaper' | 'wisp';
 
-/** 敵の種類ごとの見た目・HP・足元リング色 */
-function enemyConfig(type: EnemyType): { kind: string; hp: number; scale: number; ring: [number, number, number, number] } {
-  const rnd = Math.random();
-  switch (type) {
-    case 'hopper': return { kind: rnd < 0.65 ? 'mushroom' : 'cube', hp: 38, scale: 0.95 + rnd * 0.14, ring: [1.0, 0.48, 0.32, 0.55] };
-    case 'chaser': return rnd < 0.55
-      ? { kind: 'cactus', hp: 50, scale: 1.0, ring: [0.95, 0.32, 0.52, 0.58] }
-      : { kind: 'tree', hp: 68, scale: 1.0, ring: [0.95, 0.32, 0.52, 0.58] };
-    case 'charger': return { kind: rnd < 0.5 ? 'car' : 'chest', hp: 58, scale: 1.0, ring: [1.0, 0.76, 0.22, 0.68] };
-    case 'shooter': return { kind: 'mushroom', hp: 40, scale: 1.0, ring: [0.75, 0.35, 1.0, 0.7] };
-    case 'splitter': return { kind: 'cube', hp: 70, scale: 1.25, ring: [0.3, 1.0, 0.55, 0.7] };
-    case 'swarm': return { kind: 'mushroom', hp: 14, scale: 0.58, ring: [1.0, 0.6, 0.8, 0.45] };
-    case 'bomber': return { kind: 'chest', hp: 34, scale: 0.85, ring: [1.0, 0.2, 0.1, 0.8] };
-    case 'healer': return { kind: 'tree', hp: 60, scale: 0.9, ring: [0.35, 1.0, 0.45, 0.85] };
-    case 'blinker': return { kind: 'cube', hp: 48, scale: 0.9, ring: [0.65, 0.3, 1.0, 0.8] };
-    case 'spreader': return { kind: 'house', hp: 90, scale: 0.8, ring: [1.0, 0.45, 0.85, 0.75] };
-    case 'elite': {
-      const kinds = ['tree', 'cactus', 'house', 'mushroom'];
-      return { kind: kinds[Math.floor(rnd * kinds.length)], hp: 300, scale: 1.55, ring: [1.0, 0.85, 0.2, 0.95] };
-    }
-  }
+/**
+ * 敵の種類ごとの見た目・HP・足元リング色・名前。
+ * 見た目はすべて敵専用モデル（m_ / b_）で、地上オブジェクトや自機（車）とは被らない
+ */
+const ENEMY_CONFIG: Record<EnemyType, { kind: string; hp: number; scale: number; ring: [number, number, number, number]; name: string }> = {
+  hopper: { kind: 'm_slime', hp: 38, scale: 1.0, ring: [1.0, 0.48, 0.32, 0.55], name: 'スライム' },
+  chaser: { kind: 'm_imp', hp: 52, scale: 1.0, ring: [0.95, 0.32, 0.52, 0.58], name: 'インプ' },
+  wisp: { kind: 'm_wisp', hp: 20, scale: 0.9, ring: [0.4, 0.75, 1.0, 0.5], name: 'ウィスプ' },
+  charger: { kind: 'm_urchin', hp: 58, scale: 1.0, ring: [1.0, 0.76, 0.22, 0.68], name: 'トゲボール' },
+  shooter: { kind: 'm_eye', hp: 40, scale: 1.0, ring: [0.75, 0.35, 1.0, 0.7], name: '目玉' },
+  orbiter: { kind: 'm_crab', hp: 46, scale: 0.9, ring: [1.0, 0.55, 0.2, 0.65], name: 'カニ' },
+  splitter: { kind: 'm_jelly', hp: 70, scale: 1.15, ring: [0.3, 1.0, 0.55, 0.7], name: 'ゼリー' },
+  swarm: { kind: 'm_bat', hp: 14, scale: 0.62, ring: [1.0, 0.6, 0.8, 0.45], name: 'コウモリ' },
+  bomber: { kind: 'm_bomb', hp: 34, scale: 0.95, ring: [1.0, 0.2, 0.1, 0.8], name: 'ボム' },
+  leaper: { kind: 'm_frog', hp: 50, scale: 1.0, ring: [0.5, 0.9, 0.3, 0.65], name: 'カエル' },
+  healer: { kind: 'm_sprout', hp: 60, scale: 1.0, ring: [0.35, 1.0, 0.45, 0.85], name: 'スプラウト' },
+  tank: { kind: 'm_golem', hp: 240, scale: 1.25, ring: [0.6, 0.7, 0.8, 0.75], name: 'ゴーレム' },
+  blinker: { kind: 'm_ghost', hp: 48, scale: 1.0, ring: [0.65, 0.3, 1.0, 0.8], name: 'ゴースト' },
+  mineLayer: { kind: 'm_snail', hp: 70, scale: 1.0, ring: [0.95, 0.65, 0.3, 0.7], name: 'カタツムリ' },
+  sniper: { kind: 'm_eye_red', hp: 44, scale: 1.0, ring: [1.0, 0.15, 0.15, 0.8], name: '狙撃目玉' },
+  summoner: { kind: 'm_mage', hp: 80, scale: 1.0, ring: [0.6, 0.35, 1.0, 0.8], name: 'メイジ' },
+  spreader: { kind: 'm_crystal', hp: 90, scale: 1.0, ring: [1.0, 0.45, 0.85, 0.75], name: 'クリスタル' },
+  elite: { kind: 'm_king', hp: 300, scale: 1.4, ring: [1.0, 0.85, 0.2, 0.95], name: 'キングスライム' },
+};
+
+function enemyConfig(type: EnemyType) {
+  const c = ENEMY_CONFIG[type];
+  return { ...c, scale: c.scale * (0.95 + Math.random() * 0.1) };
 }
 
 function makeEnemy(type: EnemyType, x: number, z: number, heading: number): WorldInstance {
@@ -929,8 +953,7 @@ function spawnSwarm() {
   const p = game.player;
   if (!p) return;
   const ang = Math.random() * Math.PI * 2;
-  const sx = p.x + Math.cos(ang) * (viewR + 1.5);
-  const sz = p.z + Math.sin(ang) * (viewR + 1.5);
+  const [sx, sz] = spawnPointAround(p.x, p.z, viewR + 1.5, ang);
   const dx = p.x - sx, dz = p.z - sz;
   const d = Math.hypot(dx, dz) || 1;
   const ux = dx / d, uz = dz / d;
@@ -974,7 +997,7 @@ function damageEnemy(
   e.wobbleAmp = Math.max(e.wobbleAmp, isHeavy ? 0.42 : 0.24);
   e.squash = isHeavy ? 0.72 : 0.84;
 
-  const kbScale = e.isBoss ? 0.32 : 1.0;
+  const kbScale = e.isBoss ? 0.32 : e.aiType === 'tank' ? 0.3 : 1.0;
   e.vx = (e.vx ?? 0) + kx * kbScale;
   e.vz = (e.vz ?? 0) + kz * kbScale;
   e.velLeanX += kx * 0.12 * kbScale;
@@ -1019,7 +1042,7 @@ function killEnemy(e: WorldInstance) {
   if (e.aiType === 'splitter' && e.scale > 0.9) {
     for (let k = 0; k < 2; k++) {
       const a = Math.random() * Math.PI * 2;
-      const m = makeInstance('cube', e.x + Math.cos(a) * 0.6, e.z + Math.sin(a) * 0.6, a, 0, 0.7);
+      const m = makeInstance('m_jelly', e.x + Math.cos(a) * 0.6, e.z + Math.sin(a) * 0.6, a, 0, 0.6);
       m.isEnemy = true;
       m.hp = m.maxHp = 22 + game.wave * 3;
       m.vx = Math.cos(a) * 5; m.vz = Math.sin(a) * 5;
@@ -1034,7 +1057,7 @@ function killEnemy(e: WorldInstance) {
   const mult = 1 + Math.min(4, Math.floor(game.combo / 4) * 0.5);
   const pts = Math.round((e.isBoss ? 1500 : 120) * mult);
   game.score += pts;
-  game.nova = Math.min(100, game.nova + (e.isBoss ? 45 : 6.5) * game.novaChargeMul);
+  game.nova = Math.min(100, game.nova + (e.isBoss ? 25 : 1.8) * game.novaChargeMul);
 
   sfx(e.isBoss ? 'win' : 'convert');
   if (e.isBoss) {
@@ -1194,7 +1217,7 @@ const SKILLS: SkillDef[] = [
   {
     id: 'nova', branch: 'scan', icon: '⚡', title: '超スキャン増幅コア', max: 5,
     desc: () => 'スキャン波の範囲 +18% ＆ 必殺ゲージ蓄積速度 +30%',
-    apply: () => { game.waveRadiusMul += 0.18; game.novaChargeMul += 0.3; game.nova = Math.min(100, game.nova + 30); },
+    apply: () => { game.waveRadiusMul += 0.18; game.novaChargeMul += 0.3; game.nova = Math.min(100, game.nova + 15); },
   },
   {
     id: 'beam', branch: 'scan', icon: '🔦', title: '輪切りレーザー', max: 5,
@@ -1923,6 +1946,8 @@ function setPlayMode(mode: PlayMode) {
   clearFieldState();
   $('play-modes').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
   $('battle-hud').hidden = mode !== 'battle';
+  $('minimap').hidden = mode !== 'battle';
+  document.body.classList.toggle('in-battle', mode === 'battle');
   $('sandbox-bar').hidden = mode !== 'sandbox';
   $('diorama-bar').hidden = mode !== 'diorama';
   $('touch-controls').hidden = mode === 'diorama';
@@ -2380,6 +2405,17 @@ function stepWorld(dt: number) {
 
     p.x += game.vx * dt;
     p.z += game.vz * dt;
+    if (game.mode === 'battle') {
+      const lim = FIELD_HALF - p.asset.radius * 0.9;
+      if (Math.abs(p.x) > lim) {
+        p.x = Math.sign(p.x) * lim;
+        if (game.vx * p.x > 0) { game.vx *= -0.55; p.velLeanX += Math.sign(p.x) * 2.0; }
+      }
+      if (Math.abs(p.z) > lim) {
+        p.z = Math.sign(p.z) * lim;
+        if (game.vz * p.z > 0) { game.vz *= -0.55; p.velLeanZ += Math.sign(p.z) * 2.0; }
+      }
+    }
 
     const ax = (game.vx - prevVx) / Math.max(dt, 1e-3);
     const az = (game.vz - prevVz) / Math.max(dt, 1e-3);
@@ -2465,7 +2501,7 @@ function stepWorld(dt: number) {
     }
 
     // 時間経過で必殺ゲージが少しずつチャージ、コンボ減衰
-    game.nova = Math.min(100, game.nova + dt * 4.2 * game.novaChargeMul);
+    game.nova = Math.min(100, game.nova + dt * 1.1 * game.novaChargeMul);
     if (game.comboTimer > 0) {
       game.comboTimer -= dt;
       if (game.comboTimer <= 0) game.combo = 0;
@@ -2628,8 +2664,8 @@ function stepWorld(dt: number) {
             e.aiTimer = 3.0 + Math.random();
             spawnParticles(e.x, 0.5, e.z, 10, [0.65, 0.3, 1.0], 2.2);
             const a = Math.random() * Math.PI * 2;
-            e.x = p.x + Math.cos(a) * 3.0;
-            e.z = p.z + Math.sin(a) * 3.0;
+            e.x = clampField(p.x + Math.cos(a) * 3.0);
+            e.z = clampField(p.z + Math.sin(a) * 3.0);
             e.vx = -Math.cos(a) * 5.5;
             e.vz = -Math.sin(a) * 5.5;
             e.squash = 1.4;
@@ -2657,6 +2693,118 @@ function stepWorld(dt: number) {
             fireProjectile(e.x, e.z, Math.cos(a), Math.sin(a), 4.0 + game.wave * 0.1);
           }
           e.squash = 1.25;
+        }
+      } else if (e.aiType === 'wisp') {
+        // ウィスプ：くねくね蛇行しながら素早く迫る
+        const wob = Math.sin(game.survivalTime * 4 + e.id) * 0.9;
+        const cw = Math.cos(wob), sw = Math.sin(wob);
+        const dx2 = ux * cw - uz * sw, dz2 = ux * sw + uz * cw;
+        const spd = 4.2 + game.wave * 0.1;
+        e.vx += dx2 * spd * 4.2 * dt;
+        e.vz += dz2 * spd * 4.2 * dt;
+      } else if (e.aiType === 'tank') {
+        // ゴーレム：のろいが硬い。近づくと地面を踏み鳴らして衝撃波（ジャンプでかわせる）
+        e.vx += ux * 1.3 * 4.2 * dt;
+        e.vz += uz * 1.3 * 4.2 * dt;
+        if ((e.aiTimer ?? 0) < 0.6 && (e.aiTimer ?? 0) > 0 && dist < 5) e.wobbleAmp = Math.max(e.wobbleAmp, 0.2);
+        if ((e.aiTimer ?? 0) <= 0) {
+          if (dist < 5) {
+            e.aiTimer = 3.8;
+            hazards.push({ x: e.x, z: e.z, r: 0.6, maxR: 3.6, speed: 4.6, hitDone: false });
+            e.squash = 0.6;
+            game.shakeAmp = Math.max(game.shakeAmp, 0.12);
+            sfx('slam');
+          } else {
+            e.aiTimer = 0.8;
+          }
+        }
+      } else if (e.aiType === 'summoner') {
+        // メイジ：離れた所からスライムを2体ずつ召喚する
+        const want = 8;
+        const radial = dist > want + 1 ? 1 : dist < want - 1 ? -1 : 0;
+        e.vx += (ux * radial * 2.6 - uz * 0.8) * dt * 2.2;
+        e.vz += (uz * radial * 2.6 + ux * 0.8) * dt * 2.2;
+        if ((e.aiTimer ?? 0) < 0.6 && (e.aiTimer ?? 0) > 0) e.wobbleAmp = Math.max(e.wobbleAmp, 0.15);
+        if ((e.aiTimer ?? 0) <= 0) {
+          e.aiTimer = 5.5;
+          if (enemies.length < Math.min(50, 14 + game.wave * 4)) {
+            for (let k = 0; k < 2; k++) {
+              const a = Math.random() * Math.PI * 2;
+              const m = makeEnemy('hopper', clampField(e.x + Math.cos(a) * 1.2), clampField(e.z + Math.sin(a) * 1.2), a);
+              m.scale *= 0.75;
+              m.hp = m.maxHp = Math.round((m.maxHp ?? 30) * 0.6);
+            }
+            spawnParticles(e.x, 0.8, e.z, 14, [0.6, 0.35, 1.0], 2.4);
+            addPopup(e.x, 1.8, e.z, '🔮 召喚！', '#c084fc', 0.95);
+          }
+          e.squash = 1.3;
+        }
+      } else if (e.aiType === 'sniper') {
+        // 狙撃目玉：赤い照準線で狙ってから高速弾を撃つ（照準中は止まる）
+        const aim = (e as any).aim as { x: number; z: number; t: number } | undefined;
+        if (aim) {
+          aim.t -= dt;
+          e.vx *= Math.exp(-8 * dt);
+          e.vz *= Math.exp(-8 * dt);
+          e.wobbleAmp = Math.max(e.wobbleAmp, 0.08);
+          if (aim.t <= 0) {
+            const dx2 = aim.x - e.x, dz2 = aim.z - e.z, d2 = Math.hypot(dx2, dz2) || 1;
+            fireProjectile(e.x, e.z, dx2 / d2, dz2 / d2, 13, 'snipe');
+            (e as any).aim = undefined;
+            e.aiTimer = 3.2;
+            e.squash = 1.3;
+            sfx('laser');
+          }
+        } else {
+          const want = 9;
+          const radial = dist > want + 1 ? 1 : dist < want - 1 ? -1 : 0;
+          e.vx += (ux * radial * 2.8 + uz * 1.0) * dt * 2.2;
+          e.vz += (uz * radial * 2.8 - ux * 1.0) * dt * 2.2;
+          if ((e.aiTimer ?? 0) <= 0 && dist < 14) (e as any).aim = { x: p.x, z: p.z, t: 0.9 };
+        }
+      } else if (e.aiType === 'orbiter') {
+        // カニ：自機の周りを横歩きでぐるぐる回り、ときどき内側へ弾を撃つ
+        const want = 4.2;
+        const radial = (dist - want) * 1.2;
+        const side = e.id % 2 ? 1 : -1;
+        e.vx += (ux * radial + -uz * side * 3.6 - e.vx * 0.5) * dt * 3;
+        e.vz += (uz * radial + ux * side * 3.6 - e.vz * 0.5) * dt * 3;
+        if ((e.aiTimer ?? 0) <= 0) {
+          e.aiTimer = 2.6;
+          fireProjectile(e.x, e.z, ux, uz, 5.0);
+          e.squash = 1.2;
+        }
+      } else if (e.aiType === 'mineLayer') {
+        // カタツムリ：ゆっくり這いながら、触れると爆発する地雷を置いていく
+        e.vx += ux * 1.2 * 4.2 * dt;
+        e.vz += uz * 1.2 * 4.2 * dt;
+        if ((e.aiTimer ?? 0) <= 0) {
+          e.aiTimer = 2.2;
+          if (projectiles.filter((q) => q.kind === 'mine').length < 14) {
+            projectiles.push({ x: e.x, z: e.z, vx: 0, vz: 0, life: 12, kind: 'mine' });
+          }
+        }
+      } else if (e.aiType === 'leaper') {
+        // カエル：ためてから自機のいた場所へ大ジャンプ、着地で小さな衝撃波
+        const leap = (e as any).leapV as [number, number] | undefined;
+        if (leap && e.y > 0) {
+          e.vx = leap[0];
+          e.vz = leap[1];
+        } else if ((e.aiTimer ?? 0) <= 0 && e.y <= 0.01) {
+          const T = 0.95;
+          const tx = p.x + game.vx * 0.4, tz = p.z + game.vz * 0.4;
+          (e as any).leapV = [(tx - e.x) / T, (tz - e.z) / T];
+          (e as any).vy = 6.9;
+          (e as any).leaping = true;
+          e.aiTimer = 2.6 + Math.random() * 0.6;
+          e.squash = 1.4;
+          sfx('jump');
+        } else if ((e.aiTimer ?? 0) < 0.5) {
+          e.wobbleAmp = Math.max(e.wobbleAmp, 0.18);
+          e.squash = 0.8;
+        } else {
+          e.vx += ux * 1.0 * 4.2 * dt;
+          e.vz += uz * 1.0 * 4.2 * dt;
         }
       } else if (e.aiType === 'boss') {
         const enraged = (e.hp ?? 1) / (e.maxHp ?? 1) < 0.5;
@@ -2691,6 +2839,13 @@ function stepWorld(dt: number) {
           (e as any).vy = 0;
           e.squash = 0.78;
           if (e.isBoss) game.shakeAmp = Math.max(game.shakeAmp, 0.16);
+          if ((e as any).leaping) {
+            (e as any).leaping = false;
+            (e as any).leapV = undefined;
+            e.vx = 0; e.vz = 0;
+            hazards.push({ x: e.x, z: e.z, r: 0.4, maxR: 2.3, speed: 4.2, hitDone: false });
+            spawnParticles(e.x, 0.1, e.z, 8, [0.5, 0.9, 0.3], 2.0);
+          }
           if ((e as any).slamPending) {
             // ボスの着地衝撃波：地面を走る赤いリング。ジャンプ（E）でかわせ！
             (e as any).slamPending = false;
@@ -2709,8 +2864,8 @@ function stepWorld(dt: number) {
         }
       }
 
-      e.x += e.vx * dt;
-      e.z += e.vz * dt;
+      e.x = clampField(e.x + e.vx * dt, e.asset.radius * e.scale * 0.6);
+      e.z = clampField(e.z + e.vz * dt, e.asset.radius * e.scale * 0.6);
       if (Math.hypot(e.vx, e.vz) > 0.2) {
         e.heading = Math.atan2(-e.vx, e.vz);
       }
@@ -2722,8 +2877,8 @@ function stepWorld(dt: number) {
         } else {
           const moving = Math.hypot(game.vx, game.vz) > 1;
           const a = (moving ? Math.atan2(game.vz, game.vx) : Math.random() * Math.PI * 2) + (Math.random() - 0.5) * 1.6;
-          e.x = p.x + Math.cos(a) * (viewR + 1.2);
-          e.z = p.z + Math.sin(a) * (viewR + 1.2);
+          const [rx, rz] = spawnPointAround(p.x, p.z, viewR + 1.2, a);
+          e.x = rx; e.z = rz;
           e.vx = 0; e.vz = 0;
         }
       }
@@ -2753,7 +2908,12 @@ function stepWorld(dt: number) {
       pr.x += pr.vx * dt;
       pr.z += pr.vz * dt;
       if (pr.life <= 0) { projectiles.splice(i, 1); continue; }
-      if (Math.hypot(pr.x - p.x, pr.z - p.z) < 0.62 && p.y < 0.55) {
+      const hitR = pr.kind === 'mine' ? 0.85 : pr.kind === 'snipe' ? 0.5 : 0.62;
+      if (Math.hypot(pr.x - p.x, pr.z - p.z) < hitR && p.y < 0.55) {
+        if (pr.kind === 'mine') {
+          sfx('boom');
+          spawnParticles(pr.x, 0.3, pr.z, 16, [1.0, 0.5, 0.15], 3.0);
+        }
         projectiles.splice(i, 1);
         hurtPlayer();
       }
@@ -2827,7 +2987,7 @@ function stepWorld(dt: number) {
           sfx('star');
           spawnParticles(o.x, 0.35, o.z, 10, [1.0, 0.88, 0.25], 2.4);
           game.score += 50;
-          game.nova = Math.min(100, game.nova + 9.5 * game.novaChargeMul);
+          game.nova = Math.min(100, game.nova + 2.6 * game.novaChargeMul);
           gainExp(1);
         }
         continue;
@@ -2973,7 +3133,7 @@ function stepWorld(dt: number) {
             if (game.mode === 'battle' && (inst as any).isDecor && !(inst as any).decorScanned && w.toPixel && w.damage > 0) {
               (inst as any).decorScanned = true;
               game.score += 30;
-              game.nova = Math.min(100, game.nova + 2 * game.novaChargeMul);
+              game.nova = Math.min(100, game.nova + 0.5 * game.novaChargeMul);
               if (Math.random() < 0.3 + 0.08 * lv('luck')) dropStar(inst.x + 0.6, inst.z + 0.3);
               rollItemDrop(inst.x - 0.6, inst.z + 0.3, 2.5);
             }
@@ -3135,6 +3295,7 @@ function drawFxOverlay(W: number, H: number, rendered: RenderedPane[], enemyLoad
     if (rendered.length > 1) drawPaneLabel(rp, H, dpr);
     fxCtx.restore();
   }
+  if (game.mode === 'battle') drawMinimap(dpr);
   // パネル境界線
   if (rendered.length > 1) {
     fxCtx.save();
@@ -3201,6 +3362,76 @@ function drawPaneLabel(rp: RenderedPane, H: number, dpr: number) {
   fxCtx.fillStyle = '#aab0c4';
   fxCtx.fillText(lines[2], cx, top + 56 * dpr);
   fxCtx.restore();
+}
+
+/** 右上のミニマップ：有限フィールド全体と、自機・敵・ボス・アイテムの位置 */
+function drawMinimap(dpr: number) {
+  const cv = document.getElementById('minimap') as HTMLCanvasElement | null;
+  if (!cv || cv.hidden) return;
+  const cssW = cv.clientWidth || 150;
+  const size = Math.round(cssW * dpr);
+  if (cv.width !== size) { cv.width = size; cv.height = size; }
+  const ctx = cv.getContext('2d');
+  if (!ctx) return;
+  const pad = 6 * dpr;
+  const S = size - pad * 2;
+  // 画面と同じ向き（カメラのヨー回転）で描く。回した正方形が収まるよう √2 で縮める
+  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+  const k = S / (FIELD_HALF * 2 * Math.SQRT2);
+  const c0 = size / 2;
+  const mp = (x: number, z: number): [number, number] => [c0 + (x * cy - z * sy) * k, c0 + (x * sy + z * cy) * k];
+  ctx.clearRect(0, 0, size, size);
+  const pal = stagePalette();
+  const g = pal.grass1;
+  const F = FIELD_HALF;
+  const corners = [mp(-F, -F), mp(F, -F), mp(F, F), mp(-F, F)];
+  ctx.beginPath();
+  corners.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  ctx.closePath();
+  ctx.fillStyle = `rgba(${Math.round(g[0] * 255)},${Math.round(g[1] * 255)},${Math.round(g[2] * 255)},0.6)`;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+  ctx.lineWidth = 1.5 * dpr;
+  ctx.stroke();
+  // 今見えている範囲（画面に平行な四角）
+  const p = game.player;
+  {
+    const asp = window.innerWidth / Math.max(1, window.innerHeight / Math.sin(cam.pitch));
+    const hw = (viewR * asp) / Math.hypot(1, asp), hd = viewR / Math.hypot(1, asp);
+    const [vx, vy] = mp(cam.x, cam.z);
+    ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+    ctx.lineWidth = 1 * dpr;
+    ctx.strokeRect(vx - hw * k, vy - hd * k, hw * 2 * k, hd * 2 * k);
+  }
+  const dot = (x: number, z: number, r: number, col: string) => {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    const [qx, qy] = mp(x, z);
+    ctx.arc(qx, qy, r * dpr, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  for (const inst of instances) {
+    if ((inst as any).isDecor || inst.isPlayer || inst.isStar || (inst as any).isSatellite) continue;
+    const item = (inst as any).item as ItemKind | undefined;
+    if (inst.isBoss) dot(inst.x, inst.z, 4.5, '#ff3b4e');
+    else if (inst.aiType === 'elite') dot(inst.x, inst.z, 3.2, '#ffd166');
+    else if ((inst as any).isTreasure) dot(inst.x, inst.z, 3, '#ffb547');
+    else if (item) dot(inst.x, inst.z, 2.6, item === 'heal' ? '#ff758f' : '#5ce1ff');
+    else if (inst.isEnemy) dot(inst.x, inst.z, 1.6, 'rgba(255,110,130,0.9)');
+  }
+  if (p) {
+    ctx.save();
+    const [qx, qy] = mp(p.x, p.z);
+    ctx.translate(qx, qy);
+    ctx.rotate(Math.atan2(game.vx * sy + game.vz * cy, game.vx * cy - game.vz * sy) || 0);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 1 * dpr;
+    ctx.beginPath();
+    ctx.moveTo(5 * dpr, 0); ctx.lineTo(-3.5 * dpr, -3.5 * dpr); ctx.lineTo(-3.5 * dpr, 3.5 * dpr); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
 }
 
 function drawWorldFx(W: number, H: number, renderCam: WorldCamera, dpr: number) {
@@ -3339,8 +3570,37 @@ function drawWorldFx(W: number, H: number, renderCam: WorldCamera, dpr: number) 
     fxCtx.restore();
   }
 
-  // 敵の3DGS弾（赤紫のぼんやりした光球＋地面の影）
+  // 狙撃目玉の照準線（撃つ直前ほど濃く）
+  for (const inst of instances) {
+    const aim = (inst as any).aim as { x: number; z: number; t: number } | undefined;
+    if (!aim || !inst.isEnemy) continue;
+    const [ax, ay] = world.project(inst.x, 0.5, inst.z, renderCam, W, H);
+    const dx = aim.x - inst.x, dz = aim.z - inst.z, d = Math.hypot(dx, dz) || 1;
+    const [bx, by] = world.project(inst.x + (dx / d) * 26, 0.5, inst.z + (dz / d) * 26, renderCam, W, H);
+    fxCtx.save();
+    fxCtx.strokeStyle = `rgba(255,40,60,${0.35 + 0.6 * (1 - aim.t / 0.9)})`;
+    fxCtx.lineWidth = (1.5 + 2.5 * (1 - aim.t / 0.9)) * dpr;
+    fxCtx.setLineDash([10 * dpr, 6 * dpr]);
+    fxCtx.beginPath(); fxCtx.moveTo(ax, ay); fxCtx.lineTo(bx, by); fxCtx.stroke();
+    fxCtx.restore();
+  }
+
+  // 敵の3DGS弾（赤紫のぼんやりした光球＋地面の影）。地雷は地面に置かれた点滅する円
   for (const pr of projectiles) {
+    if (pr.kind === 'mine') {
+      const [mx, my] = world.project(pr.x, 0.02, pr.z, renderCam, W, H);
+      const rr = 0.42 * renderCam.ppu;
+      const blink = 0.5 + 0.5 * Math.sin(performance.now() * 0.012 + pr.x);
+      fxCtx.save();
+      fxCtx.fillStyle = 'rgba(40,30,30,0.85)';
+      fxCtx.strokeStyle = `rgba(255,120,40,${0.5 + 0.5 * blink})`;
+      fxCtx.lineWidth = 2.5 * dpr;
+      fxCtx.beginPath(); fxCtx.ellipse(mx, my, rr, rr * sp, 0, 0, Math.PI * 2); fxCtx.fill(); fxCtx.stroke();
+      fxCtx.fillStyle = `rgba(255,80,40,${0.4 + 0.6 * blink})`;
+      fxCtx.beginPath(); fxCtx.arc(mx, my - 2 * dpr, rr * 0.28, 0, Math.PI * 2); fxCtx.fill();
+      fxCtx.restore();
+      continue;
+    }
     const [gx, gy] = world.project(pr.x, 0, pr.z, renderCam, W, H);
     const [sx, sy] = world.project(pr.x, 0.45, pr.z, renderCam, W, H);
     const r = 0.22 * renderCam.ppu;
@@ -3351,8 +3611,9 @@ function drawWorldFx(W: number, H: number, renderCam: WorldCamera, dpr: number) 
     fxCtx.fill();
     const g = fxCtx.createRadialGradient(sx, sy, 0, sx, sy, r * 1.6);
     g.addColorStop(0, 'rgba(255,255,255,0.95)');
-    g.addColorStop(0.35, 'rgba(230,90,255,0.85)');
-    g.addColorStop(1, 'rgba(230,90,255,0)');
+    const col = pr.kind === 'snipe' ? '255,50,60' : '230,90,255';
+    g.addColorStop(0.35, `rgba(${col},0.85)`);
+    g.addColorStop(1, `rgba(${col},0)`);
     fxCtx.fillStyle = g;
     fxCtx.beginPath();
     fxCtx.arc(sx, sy, r * 1.6, 0, Math.PI * 2);
@@ -3682,7 +3943,7 @@ function loop() {
     const st = world.render({
       width: pane.w, height: h, cam: paneCam, instances, waves, particles,
       explodeMul: game.explodeMul, outline: game.outline,
-      themeBg: th.bg, islandPalette: battle ? stagePalette() : th.island,
+      themeBg: th.bg, islandPalette: battle ? stagePalette() : th.island, fieldHalf: FIELD_HALF,
       viewportX: pane.x, styleOverride: pane.override, manageTiming: false,
       ground: battle ? 'field' : 'island',
     });
