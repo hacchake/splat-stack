@@ -236,7 +236,7 @@ interface Puddle { x: number; z: number; r: number; life: number; maxLife: numbe
 interface Delayed { t: number; fn: () => void }
 
 /** 敵の3DGS弾 */
-interface Projectile { x: number; z: number; vx: number; vz: number; life: number; kind?: 'bullet' | 'snipe' | 'mine' }
+interface Projectile { x: number; z: number; vx: number; vz: number; life: number; kind?: 'bullet' | 'snipe' | 'mine' | 'fire' | 'strike' }
 /** ボス着地の衝撃波リング（ジャンプで回避） */
 interface Hazard { x: number; z: number; r: number; maxR: number; speed: number; hitDone: boolean }
 /** 変換の瞬間に輪切り面が弾け飛ぶ演出 */
@@ -337,10 +337,10 @@ const BIOME_TERRAIN: BiomeTerrain[] = [
 ];
 /** バイオームごとに出やすい敵（重み×1.8） */
 const BIOME_FAV: string[][] = [
-  ['hopper', 'leaper', 'healer', 'splitter'],
-  ['orbiter', 'mineLayer', 'spreader', 'bomber'],
-  ['wisp', 'blinker', 'tank', 'charger'],
-  ['sniper', 'shooter', 'summoner', 'blinker'],
+  ['hopper', 'leaper', 'healer', 'splitter', 'bee', 'roller'],
+  ['orbiter', 'mineLayer', 'spreader', 'bomber', 'turtle', 'puffer'],
+  ['wisp', 'blinker', 'tank', 'charger', 'cloud', 'knight'],
+  ['sniper', 'shooter', 'summoner', 'blinker', 'ninja', 'voidOrb'],
 ];
 const terrainOf = (biome: number) => BIOME_TERRAIN[biome % BIOME_TERRAIN.length];
 
@@ -442,6 +442,9 @@ const BOSS_NAMES: Record<string, string> = {
   b_king: '⚠️ 魔王スライム',
   b_golem: '⚠️ 溶岩ゴーレム',
   b_eye: '⚠️ 巨大邪眼',
+  b_dragon: '⚠️ 紅竜',
+  b_queen: '⚠️ 女王バチ',
+  b_mage: '⚠️ 大魔導士',
 };
 
 const game = {
@@ -1094,8 +1097,13 @@ function renderMeta() {
   }
 }
 
-function fireProjectile(x: number, z: number, dx: number, dz: number, speed: number, kind: 'bullet' | 'snipe' = 'bullet') {
-  projectiles.push({ x, z, vx: dx * speed, vz: dz * speed, life: kind === 'snipe' ? 2.0 : 4.0, kind });
+function fireProjectile(x: number, z: number, dx: number, dz: number, speed: number, kind: 'bullet' | 'snipe' | 'fire' = 'bullet') {
+  projectiles.push({ x, z, vx: dx * speed, vz: dz * speed, life: kind === 'snipe' ? 2.0 : kind === 'fire' ? 1.5 : 4.0, kind });
+}
+
+/** 落雷の予告：1秒後にその場所へ雷が落ちる（ジャンプか移動でかわす） */
+function addStrike(x: number, z: number) {
+  projectiles.push({ x: clampField(x), z: clampField(z), vx: 0, vz: 0, life: 1.0, kind: 'strike' });
 }
 
 function addSliceBurst(inst: WorldInstance, toStyle: 'gstack' | 'stack') {
@@ -1178,10 +1186,10 @@ function spawnEnemy(forceAngle?: number, asBoss = false) {
   const [x, z] = spawnPointAround(px, pz, spawnR, ang);
 
   if (asBoss) {
-    const bossKinds = ['b_king', 'b_golem', 'b_eye'];
+    const bossKinds = ['b_king', 'b_golem', 'b_eye', 'b_dragon', 'b_queen', 'b_mage'];
     const bi = (chapterOf(game.wave) - 1) * 2 + (roomOf(game.wave) === ROOMS ? 1 : 0);
     const kind = bossKinds[bi % bossKinds.length];
-    const scale = kind === 'b_eye' ? 2.3 : 2.0;
+    const scale = kind === 'b_eye' ? 2.3 : kind === 'b_dragon' ? 2.1 : 2.0;
     const hp = Math.round((320 + game.wave * 90) * (roomOf(game.wave) === 5 ? 0.75 : 1.1));
     game.bossAlive = true;
     const b = makeInstance(kind, x, z, ang + Math.PI, 0, scale);
@@ -1192,6 +1200,7 @@ function spawnEnemy(forceAngle?: number, asBoss = false) {
     b.vx = 0; b.vz = 0;
     b.aiType = 'boss';
     b.aiTimer = 1.5;
+    (b as any).spTimer = 3.0;
     b.squash = 0.5;
     b.velSquash = 8.0;
     b.ringColor = [1.0, 0.25, 0.38, 0.85];
@@ -1212,6 +1221,11 @@ function spawnEnemy(forceAngle?: number, asBoss = false) {
   if (w >= 5) table.push(['blinker', 8], ['mineLayer', 7]);
   if (w >= 6) table.push(['sniper', 7], ['summoner', 5]);
   if (w >= 7) table.push(['spreader', 7]);
+  table.push(['bee', 7]);
+  if (w >= 2) table.push(['ninja', 9], ['roller', 8]);
+  if (w >= 3) table.push(['puffer', 8], ['knight', 7]);
+  if (w >= 4) table.push(['turtle', 7], ['cloud', 6]);
+  if (w >= 5) table.push(['voidOrb', 5]);
   const fav = BIOME_FAV[game.biome % BIOME_FAV.length];
   for (const t of table) if (fav.includes(t[0])) t[1] *= 1.8;
   let total = 0;
@@ -1225,12 +1239,18 @@ function spawnEnemy(forceAngle?: number, asBoss = false) {
     game.eliteSpawned = true;
     type = 'elite';
   }
+  if (type === 'bee') {
+    // ハチは3匹の群れで来る
+    for (let k = 0; k < 3; k++) makeEnemy('bee', clampField(x + (Math.random() - 0.5) * 1.6), clampField(z + (Math.random() - 0.5) * 1.6), ang + Math.PI);
+    return;
+  }
   makeEnemy(type, x, z, ang + Math.PI);
 }
 
 type EnemyType = 'hopper' | 'chaser' | 'charger' | 'shooter' | 'splitter'
   | 'swarm' | 'bomber' | 'healer' | 'blinker' | 'spreader' | 'elite'
-  | 'tank' | 'summoner' | 'sniper' | 'orbiter' | 'mineLayer' | 'leaper' | 'wisp';
+  | 'tank' | 'summoner' | 'sniper' | 'orbiter' | 'mineLayer' | 'leaper' | 'wisp'
+  | 'ninja' | 'turtle' | 'bee' | 'knight' | 'puffer' | 'voidOrb' | 'cloud' | 'roller';
 
 /**
  * 敵の種類ごとの見た目・HP・足元リング色・名前。
@@ -1254,8 +1274,95 @@ const ENEMY_CONFIG: Record<EnemyType, { kind: string; hp: number; scale: number;
   sniper: { kind: 'm_eye_red', hp: 44, scale: 1.0, ring: [1.0, 0.15, 0.15, 0.8], name: '狙撃目玉' },
   summoner: { kind: 'm_mage', hp: 80, scale: 1.0, ring: [0.6, 0.35, 1.0, 0.8], name: 'メイジ' },
   spreader: { kind: 'm_crystal', hp: 90, scale: 1.0, ring: [1.0, 0.45, 0.85, 0.75], name: 'クリスタル' },
+  ninja: { kind: 'm_ninja', hp: 44, scale: 0.95, ring: [0.3, 0.35, 0.8, 0.7], name: 'ニンジャ' },
+  turtle: { kind: 'm_turtle', hp: 110, scale: 1.05, ring: [0.35, 0.8, 0.35, 0.7], name: 'カメ砲台' },
+  bee: { kind: 'm_bee', hp: 22, scale: 0.8, ring: [1.0, 0.85, 0.1, 0.55], name: 'ハチ' },
+  knight: { kind: 'm_knight', hp: 120, scale: 1.05, ring: [0.3, 0.5, 1.0, 0.8], name: '盾ナイト' },
+  puffer: { kind: 'm_puffer', hp: 50, scale: 1.0, ring: [1.0, 0.8, 0.3, 0.7], name: 'フグ' },
+  voidOrb: { kind: 'm_void', hp: 90, scale: 1.0, ring: [0.6, 0.2, 1.0, 0.85], name: 'ボイド' },
+  cloud: { kind: 'm_cloud', hp: 60, scale: 1.0, ring: [1.0, 0.95, 0.3, 0.7], name: '雷雲' },
+  roller: { kind: 'm_roller', hp: 75, scale: 1.0, ring: [0.85, 0.6, 0.4, 0.7], name: 'アルマジロ' },
   elite: { kind: 'm_king', hp: 300, scale: 1.4, ring: [1.0, 0.85, 0.2, 0.95], name: 'キングスライム' },
 };
+
+/** ボスごとの必殺技（着地プレスとは別に、一定間隔で使う） */
+function bossSpecial(e: WorldInstance, p: WorldInstance, ux: number, uz: number, dist: number, enraged: boolean, dt: number) {
+  const st = ((e as any).spTimer ?? 3) - dt;
+  (e as any).spTimer = st;
+  if (st > 0) return;
+  const alive = () => instances.includes(e) && !game.battleOver;
+  switch (e.kind) {
+    case 'b_king': { // 子分のスライムを呼ぶ
+      (e as any).spTimer = enraged ? 5 : 7;
+      for (let k = 0; k < 3; k++) {
+        const a = Math.random() * Math.PI * 2;
+        const m = makeEnemy('hopper', clampField(e.x + Math.cos(a) * 2), clampField(e.z + Math.sin(a) * 2), a);
+        m.scale *= 0.8;
+      }
+      addPopup(e.x, 3, e.z, '👑 子分よ来い！', '#c084fc', 1.0);
+      break;
+    }
+    case 'b_golem': { // 溶岩の噴き出し：自機のまわりに落雷のような溶岩柱
+      (e as any).spTimer = enraged ? 4 : 5.5;
+      for (let k = 0; k < (enraged ? 5 : 3); k++) addStrike(p.x + (Math.random() - 0.5) * 4, p.z + (Math.random() - 0.5) * 4);
+      break;
+    }
+    case 'b_eye': { // うずまき弾幕
+      (e as any).spTimer = enraged ? 3 : 4;
+      const n = enraged ? 16 : 12, off = Math.random() * Math.PI;
+      for (let w = 0; w < 3; w++) delayed.push({ t: w * 0.22, fn: () => {
+        if (!alive()) return;
+        for (let k = 0; k < n; k++) {
+          const a = off + w * 0.18 + (k / n) * Math.PI * 2;
+          fireProjectile(e.x, e.z, Math.cos(a), Math.sin(a), 3.8);
+        }
+      } });
+      break;
+    }
+    case 'b_dragon': { // 火炎ブレス：扇状に火の玉を連射
+      (e as any).spTimer = enraged ? 3.4 : 4.6;
+      e.wobbleAmp = Math.max(e.wobbleAmp, 0.3);
+      addPopup(e.x, 3, e.z, '🔥 ブレス！', '#ff9a3c', 1.0);
+      const base = Math.atan2(uz, ux);
+      for (let w = 0; w < (enraged ? 5 : 3); w++) delayed.push({ t: 0.6 + w * 0.16, fn: () => {
+        if (!alive()) return;
+        for (let k = -3; k <= 3; k++) {
+          const a = base + k * 0.16 + (Math.random() - 0.5) * 0.06;
+          fireProjectile(e.x + Math.cos(base) * 1.2, e.z + Math.sin(base) * 1.2, Math.cos(a), Math.sin(a), 7.5, 'fire');
+        }
+        sfx('boom');
+      } });
+      break;
+    }
+    case 'b_queen': { // ハチの群れを呼び、怒ると突進
+      (e as any).spTimer = enraged ? 4 : 6;
+      for (let k = 0; k < (enraged ? 5 : 4); k++) {
+        const a = (k / 4) * Math.PI * 2;
+        makeEnemy('bee', clampField(e.x + Math.cos(a) * 1.8), clampField(e.z + Math.sin(a) * 1.8), a);
+      }
+      addPopup(e.x, 3, e.z, '🐝 親衛隊！', '#facc15', 1.0);
+      if (enraged || dist > 6) delayed.push({ t: 0.7, fn: () => { if (alive()) { e.vx = (e.vx ?? 0) + ux * 13; e.vz = (e.vz ?? 0) + uz * 13; e.squash = 1.4; } } });
+      break;
+    }
+    case 'b_mage': { // ワープして、自機のまわりに雷を落とす
+      (e as any).spTimer = enraged ? 3.8 : 5;
+      spawnParticles(e.x, 0.8, e.z, 18, [0.6, 0.35, 1.0], 3);
+      const a = Math.random() * Math.PI * 2;
+      e.x = clampField(p.x + Math.cos(a) * 6.5);
+      e.z = clampField(p.z + Math.sin(a) * 6.5);
+      e.vx = 0; e.vz = 0;
+      spawnParticles(e.x, 0.8, e.z, 18, [0.6, 0.35, 1.0], 3);
+      addStrike(p.x + game.vx * 0.3, p.z + game.vz * 0.3);
+      for (let k = 0; k < (enraged ? 5 : 3); k++) {
+        const b = (k / (enraged ? 5 : 3)) * Math.PI * 2;
+        addStrike(p.x + Math.cos(b) * 2.2, p.z + Math.sin(b) * 2.2);
+      }
+      break;
+    }
+    default:
+      (e as any).spTimer = 99;
+  }
+}
 
 function enemyConfig(type: EnemyType) {
   const c = ENEMY_CONFIG[type];
@@ -1327,11 +1434,19 @@ function damageEnemy(
   // ゲームオーバー後に残ったスキャン波で撃破数・スコアが増え続けないように
   if (!e.isEnemy || e.hp === undefined || e.maxHp === undefined || e.hp <= 0 || (game.mode === 'battle' && game.battleOver)) return;
   if (game.mode === 'battle') dmg *= game.dmgMul;
+  // 盾ナイト：正面からの攻撃は盾で軽減（プレスなどの重い一撃と、背後からは通る）
+  if (e.aiType === 'knight' && !isHeavy && Math.hypot(kx, kz) > 1e-3) {
+    const fx = -Math.sin(e.heading), fz = Math.cos(e.heading), kl = Math.hypot(kx, kz);
+    if (-(fx * kx + fz * kz) / kl > 0.3) {
+      dmg *= 0.25;
+      if (Math.random() < 0.3) addPopup(e.x, 1.6, e.z, '🛡️ GUARD', '#93c5fd', 0.85);
+    }
+  }
   e.hp = Math.max(0, e.hp - dmg);
   // ダメージ数（大きい一撃はオレンジで大きく）
   if (game.mode === 'battle' && dmg >= 1 && popups.length < 90) {
     const big = isHeavy || dmg >= 60;
-    addPopup(e.x + (Math.random() - 0.5) * 0.6, e.asset.worldHeight * e.scale + 0.3, e.z, String(Math.round(dmg)), big ? '#ffb547' : '#ffffff', big ? 0.95 : 0.68);
+    addPopup(e.x + (Math.random() - 0.5) * 0.6, e.asset.worldHeight * e.scale + 0.3, e.z, String(Math.round(dmg)), big ? '#ffb547' : '#ffffff', big ? 1.15 : 0.88);
   }
   e.hitFlash = 1.0;
   e.wobbleAmp = Math.max(e.wobbleAmp, isHeavy ? 0.42 : 0.24);
@@ -3322,12 +3437,13 @@ function stepWorld(dt: number) {
 
     // 野生の3DGSモンスター定期湧き（クリア演出中は止める）
     const enemyCount = instances.filter((x) => x.isEnemy).length;
-    const maxEnemies = Math.min(44, 10 + game.wave * 4);
+    const maxEnemies = Math.min(60, 14 + game.wave * 5);
     game.spawnTimer -= dt;
     if (game.intermission <= 0 && game.spawnTimer <= 0 && enemyCount < maxEnemies) {
-      const interval = Math.max(0.45, (game.bossAlive ? 2.6 : 1.5) - game.wave * 0.1);
+      const interval = Math.max(0.4, (game.bossAlive ? 2.4 : 1.3) - game.wave * 0.1);
       game.spawnTimer = interval;
-      const batch = game.wave >= 4 && Math.random() < 0.35 ? 2 : 1;
+      const rb = Math.random();
+      const batch = game.wave >= 6 && rb < 0.2 ? 3 : game.wave >= 3 && rb < 0.4 ? 2 : 1;
       for (let b = 0; b < batch; b++) spawnEnemy();
     }
 
@@ -3580,11 +3696,135 @@ function stepWorld(dt: number) {
           e.vx += ux * 1.0 * 4.2 * dt;
           e.vz += uz * 1.0 * 4.2 * dt;
         }
+      } else if (e.aiType === 'ninja') {
+        // ニンジャ：横へ素早く跳んでから、手裏剣を3方向に投げる
+        const want = 4.8;
+        const radial = dist > want + 0.6 ? 1 : dist < want - 0.6 ? -1 : 0;
+        e.vx += ux * radial * 3.4 * dt * 2.2;
+        e.vz += uz * radial * 3.4 * dt * 2.2;
+        if ((e.aiTimer ?? 0) <= 0) {
+          e.aiTimer = 2.0 + Math.random() * 0.6;
+          const side = Math.random() < 0.5 ? 1 : -1;
+          e.vx += -uz * side * 8.5; e.vz += ux * side * 8.5;
+          const base = Math.atan2(uz, ux);
+          delayed.push({ t: 0.25, fn: () => {
+            if (!instances.includes(e)) return;
+            for (let k = -1; k <= 1; k++) fireProjectile(e.x, e.z, Math.cos(base + k * 0.22), Math.sin(base + k * 0.22), 6.2 + game.wave * 0.1);
+          } });
+          e.squash = 1.25;
+          spawnParticles(e.x, 0.2, e.z, 5, [0.4, 0.45, 0.8], 1.6);
+        }
+      } else if (e.aiType === 'turtle') {
+        // カメ砲台：のろのろ近づき、まわり全方向へ弾をばらまく
+        e.vx += ux * 0.8 * 4.2 * dt;
+        e.vz += uz * 0.8 * 4.2 * dt;
+        if ((e.aiTimer ?? 0) < 0.6 && (e.aiTimer ?? 0) > 0) e.wobbleAmp = Math.max(e.wobbleAmp, 0.16);
+        if ((e.aiTimer ?? 0) <= 0) {
+          e.aiTimer = 3.4;
+          const n = game.wave >= 8 ? 10 : 8, off = Math.random() * Math.PI;
+          for (let k = 0; k < n; k++) {
+            const a = off + (k / n) * Math.PI * 2;
+            fireProjectile(e.x, e.z, Math.cos(a), Math.sin(a), 3.6);
+          }
+          e.squash = 0.7;
+        }
+      } else if (e.aiType === 'bee') {
+        // ハチ：まわりを飛び回り、ブルッと震えてから一直線に急降下
+        const radial = (dist - 3.6) * 1.1;
+        const side = e.id % 2 ? 1 : -1;
+        e.vx += (ux * radial + -uz * side * 3.0) * dt * 2.6;
+        e.vz += (uz * radial + ux * side * 3.0) * dt * 2.6;
+        if ((e.aiTimer ?? 0) < 0.4 && (e.aiTimer ?? 0) > 0) e.wobbleAmp = Math.max(e.wobbleAmp, 0.2);
+        if ((e.aiTimer ?? 0) <= 0) {
+          e.aiTimer = 2.2 + Math.random() * 0.8;
+          e.vx += ux * 10.5; e.vz += uz * 10.5;
+          e.squash = 1.3;
+        }
+      } else if (e.aiType === 'knight') {
+        // 盾ナイト：盾を構えてじりじり迫る（正面からは効きにくい）
+        const spd = 1.7 + game.wave * 0.05;
+        e.vx += ux * spd * 4.2 * dt;
+        e.vz += uz * spd * 4.2 * dt;
+      } else if (e.aiType === 'puffer') {
+        // フグ：近づくとふくらみ、全方向にトゲ弾を飛ばす
+        const base = ((e as any).baseScale ??= e.scale) as number;
+        const puff = (e as any).puff as number | undefined;
+        if (puff !== undefined) {
+          const np = puff - dt;
+          (e as any).puff = np;
+          e.scale = base * (1 + 0.4 * Math.min(1, (0.7 - np) / 0.7));
+          e.wobbleAmp = Math.max(e.wobbleAmp, 0.18);
+          e.vx *= Math.exp(-6 * dt); e.vz *= Math.exp(-6 * dt);
+          if (np <= 0) {
+            (e as any).puff = undefined;
+            e.scale = base;
+            e.aiTimer = 3.0;
+            for (let k = 0; k < 12; k++) {
+              const a = (k / 12) * Math.PI * 2;
+              fireProjectile(e.x, e.z, Math.cos(a), Math.sin(a), 4.4);
+            }
+            e.squash = 0.6;
+            sfx('bump');
+          }
+        } else {
+          e.vx += ux * 2.2 * 4.2 * dt;
+          e.vz += uz * 2.2 * 4.2 * dt;
+          if (dist < 2.8 && (e.aiTimer ?? 0) <= 0) (e as any).puff = 0.7;
+        }
+      } else if (e.aiType === 'voidOrb') {
+        // ボイド：ゆっくり漂いながら、近くの自機を吸い寄せる
+        e.vx += ux * 1.0 * 4.2 * dt;
+        e.vz += uz * 1.0 * 4.2 * dt;
+        if (dist < 7 && p.y < 0.3) {
+          const k = 5.5 * (1 - dist / 7);
+          game.vx -= ux * k * dt;
+          game.vz -= uz * k * dt;
+        }
+        e.ringColor = [0.6, 0.2, 1.0, 0.55 + 0.35 * Math.sin(performance.now() * 0.006 + e.id)];
+        if ((e.aiTimer ?? 0) <= 0) {
+          e.aiTimer = 4.0;
+          const off = Math.random() * Math.PI;
+          for (let k = 0; k < 4; k++) fireProjectile(e.x, e.z, Math.cos(off + k * Math.PI / 2), Math.sin(off + k * Math.PI / 2), 3.0);
+        }
+      } else if (e.aiType === 'cloud') {
+        // 雷雲：少し離れて漂い、自機の行き先に雷を落とす
+        const want = 5.5;
+        const radial = dist > want + 1 ? 1 : dist < want - 1 ? -1 : 0;
+        e.vx += (ux * radial * 2.4 + uz * 1.0) * dt * 2.2;
+        e.vz += (uz * radial * 2.4 - ux * 1.0) * dt * 2.2;
+        if ((e.aiTimer ?? 0) <= 0 && dist < 12) {
+          e.aiTimer = 2.8 + Math.random() * 0.6;
+          addStrike(p.x + game.vx * 0.35, p.z + game.vz * 0.35);
+          if (game.wave >= 6) addStrike(p.x + (Math.random() - 0.5) * 3, p.z + (Math.random() - 0.5) * 3);
+          e.squash = 1.2;
+        }
+      } else if (e.aiType === 'roller') {
+        // アルマジロ：丸まって一直線に転がり、止まって休む
+        const roll = (e as any).roll as { dx: number; dz: number; t: number } | undefined;
+        if (roll) {
+          roll.t -= dt;
+          const ox = e.x, oz = e.z;
+          e.vx = roll.dx * 8.8; e.vz = roll.dz * 8.8;
+          if (clampField(ox + e.vx * dt) !== ox + e.vx * dt) roll.dx = -roll.dx; // 端で跳ね返る
+          if (clampField(oz + e.vz * dt) !== oz + e.vz * dt) roll.dz = -roll.dz;
+          e.leanX += roll.dx * 0.02; e.leanZ += roll.dz * 0.02;
+          if (roll.t <= 0) { (e as any).roll = undefined; e.aiTimer = 1.1; }
+        } else if ((e.aiTimer ?? 0) <= 0) {
+          (e as any).roll = { dx: ux, dz: uz, t: 1.6 };
+          e.squash = 0.7;
+          sfx('bump');
+        } else if ((e.aiTimer ?? 0) < 0.45) {
+          e.wobbleAmp = Math.max(e.wobbleAmp, 0.18);
+        } else {
+          e.vx += ux * 1.2 * 4.2 * dt;
+          e.vz += uz * 1.2 * 4.2 * dt;
+        }
       } else if (e.aiType === 'boss') {
         const enraged = (e.hp ?? 1) / (e.maxHp ?? 1) < 0.5;
         const bSpd = (1.75 + game.wave * 0.06) * (enraged ? 1.3 : 1);
         e.vx += ux * bSpd * 3.5 * dt;
         e.vz += uz * bSpd * 3.5 * dt;
+        bossSpecial(e, p, ux, uz, dist, enraged, dt);
         if ((e.aiTimer ?? 0) < 0.9 && (e.aiTimer ?? 0) > 0) {
           // 予兆：ブルブル震えて足元に赤い警告円
           e.wobbleAmp = Math.max(e.wobbleAmp, 0.22);
@@ -3647,6 +3887,7 @@ function stepWorld(dt: number) {
       if (Math.hypot(e.vx, e.vz) > 0.2) {
         e.heading = Math.atan2(-e.vx, e.vz);
       }
+      if (e.aiType === 'knight') e.heading = Math.atan2(-ux, uz); // 盾はいつも自機に向ける
 
       // スクロールで置いていかれた敵は、自機の進行方向の画面外へ回り込ませる
       if (!e.isBoss && Math.hypot(p.x - e.x, p.z - e.z) > viewR * 1.7 + 3) {
@@ -3685,6 +3926,17 @@ function stepWorld(dt: number) {
       pr.life -= dt;
       pr.x += pr.vx * dt;
       pr.z += pr.vz * dt;
+      if (pr.kind === 'strike') {
+        // 落雷：予告が終わった瞬間だけ当たる
+        if (pr.life <= 0) {
+          projectiles.splice(i, 1);
+          spawnParticles(pr.x, 0.2, pr.z, 14, [1, 0.95, 0.4], 3.2);
+          game.shakeAmp = Math.max(game.shakeAmp, 0.1);
+          sfx('laser');
+          if (Math.hypot(pr.x - p.x, pr.z - p.z) < 1.15 && p.y < 0.55) hurtPlayer();
+        }
+        continue;
+      }
       if (pr.life <= 0) { projectiles.splice(i, 1); continue; }
       const hitR = pr.kind === 'mine' ? 0.85 : pr.kind === 'snipe' ? 0.5 : 0.62;
       if (Math.hypot(pr.x - p.x, pr.z - p.z) < hitR && p.y < 0.55) {
@@ -4486,6 +4738,28 @@ function drawWorldFx(W: number, H: number, renderCam: WorldCamera, dpr: number) 
       fxCtx.restore();
       continue;
     }
+    if (pr.kind === 'strike') {
+      // 落雷の予告円（だんだん塗りつぶされ、最後に稲妻）
+      const [mx, my] = world.project(pr.x, 0.02, pr.z, renderCam, W, H);
+      const rr = 1.15 * renderCam.ppu, t = 1 - Math.max(0, pr.life);
+      fxCtx.save();
+      fxCtx.strokeStyle = 'rgba(255,230,80,0.9)';
+      fxCtx.lineWidth = 2.5 * dpr;
+      fxCtx.beginPath(); fxCtx.ellipse(mx, my, rr, rr * sp, 0, 0, Math.PI * 2); fxCtx.stroke();
+      fxCtx.fillStyle = `rgba(255,220,60,${(0.12 + 0.3 * t).toFixed(2)})`;
+      fxCtx.beginPath(); fxCtx.ellipse(mx, my, rr * t, rr * t * sp, 0, 0, Math.PI * 2); fxCtx.fill();
+      if (pr.life < 0.12) {
+        const [tx, ty] = world.project(pr.x, 6, pr.z, renderCam, W, H);
+        fxCtx.strokeStyle = 'rgba(255,255,200,0.95)';
+        fxCtx.lineWidth = 5 * dpr;
+        fxCtx.shadowColor = '#ffe14a'; fxCtx.shadowBlur = 16 * dpr;
+        fxCtx.beginPath(); fxCtx.moveTo(tx, ty);
+        for (let k = 1; k <= 5; k++) fxCtx.lineTo(tx + (mx - tx) * k / 5 + (k < 5 ? (Math.random() - 0.5) * 24 * dpr : 0), ty + (my - ty) * k / 5);
+        fxCtx.stroke();
+      }
+      fxCtx.restore();
+      continue;
+    }
     const [gx, gy] = world.project(pr.x, 0, pr.z, renderCam, W, H);
     const [sx, sy] = world.project(pr.x, 0.45, pr.z, renderCam, W, H);
     const r = 0.22 * renderCam.ppu;
@@ -4496,7 +4770,7 @@ function drawWorldFx(W: number, H: number, renderCam: WorldCamera, dpr: number) 
     fxCtx.fill();
     const g = fxCtx.createRadialGradient(sx, sy, 0, sx, sy, r * 1.6);
     g.addColorStop(0, 'rgba(255,255,255,0.95)');
-    const col = pr.kind === 'snipe' ? '255,50,60' : '230,90,255';
+    const col = pr.kind === 'snipe' ? '255,50,60' : pr.kind === 'fire' ? '255,140,30' : '230,90,255';
     g.addColorStop(0.35, `rgba(${col},0.85)`);
     g.addColorStop(1, `rgba(${col},0)`);
     fxCtx.fillStyle = g;
@@ -5039,6 +5313,6 @@ function drawExtraOverlay(W: number, H: number, dpr: number, stats: WorldRenderS
 // 開発サーバー（npm run dev）のときだけ、動作確認用に内部状態を触れるようにする（本番ビルドには入らない）
 if (import.meta.env.DEV) {
   Object.assign(window as unknown as Record<string, unknown>, {
-    __dbg: { game, meta, instances, zones, clearWave, enterPortal, beginWave, openMetaModal, hurtPlayer, endBattle, killEnemy, setPlayMode, startBench, startDemo, updateSkillBar, syncSatellites, assets, setZoom: (z: number) => { zoomMul = z; } },
+    __dbg: { game, meta, instances, zones, clearWave, enterPortal, beginWave, openMetaModal, hurtPlayer, endBattle, killEnemy, setPlayMode, startBench, startDemo, updateSkillBar, syncSatellites, assets, makeEnemy, spawnEnemy, setPaused, tick: () => loop(), setZoom: (z: number) => { zoomMul = z; } },
   });
 }

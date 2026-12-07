@@ -11,6 +11,7 @@ import { I3, type M3, type V3 } from './math';
 import {
   makeSlime, makeBat, makeGolem, makeUrchin, makeEyeball, makeBomb, makeGhost, makeCrystal, makeSprout,
   makeJelly, makeImp, makeCrab, makeSnail, makeFrog, makeWisp, makeMage, makeKingSlime, makeHeart, makeMagnet,
+  makeNinja, makeTurtle, makeBee, makeKnight, makePuffer, makeVoid, makeCloud, makeRoller, makeDragon, makeQueenBee, makeArchmage,
 } from './monsters';
 
 export interface WorldAsset {
@@ -99,7 +100,8 @@ export interface WorldInstance {
   vz?: number;
   aiType?: 'chaser' | 'charger' | 'hopper' | 'boss' | 'shooter' | 'splitter'
     | 'swarm' | 'bomber' | 'healer' | 'blinker' | 'spreader' | 'elite'
-    | 'tank' | 'summoner' | 'sniper' | 'orbiter' | 'mineLayer' | 'leaper' | 'wisp';
+    | 'tank' | 'summoner' | 'sniper' | 'orbiter' | 'mineLayer' | 'leaper' | 'wisp'
+    | 'ninja' | 'turtle' | 'bee' | 'knight' | 'puffer' | 'voidOrb' | 'cloud' | 'roller';
   aiTimer?: number;
 }
 
@@ -1214,10 +1216,21 @@ export async function loadBuiltinWorldAssets(
     { id: 'm_frog', label: 'カエル', make: makeFrog, slices: 20, res: 40, width: 1.25 },
     { id: 'm_wisp', label: 'ウィスプ', make: makeWisp, slices: 22, res: 40, width: 0.8 },
     { id: 'm_mage', label: 'メイジ', make: makeMage, slices: 26, res: 44, width: 1.1 },
+    { id: 'm_ninja', label: 'ニンジャ', make: makeNinja, slices: 22, res: 40, width: 1.0 },
+    { id: 'm_turtle', label: 'カメ砲台', make: makeTurtle, slices: 22, res: 40, width: 1.2 },
+    { id: 'm_bee', label: 'ハチ', make: makeBee, slices: 20, res: 40, width: 1.0 },
+    { id: 'm_knight', label: '盾ナイト', make: makeKnight, slices: 26, res: 44, width: 0.95 },
+    { id: 'm_puffer', label: 'フグ', make: makePuffer, slices: 22, res: 40, width: 1.05 },
+    { id: 'm_void', label: 'ボイド', make: makeVoid, slices: 22, res: 40, width: 1.1 },
+    { id: 'm_cloud', label: '雷雲', make: makeCloud, slices: 22, res: 40, width: 1.1 },
+    { id: 'm_roller', label: 'アルマジロ', make: makeRoller, slices: 20, res: 40, width: 0.95 },
     { id: 'm_king', label: 'キングスライム', make: () => makeKingSlime(), slices: 24, res: 44, width: 1.35 },
     { id: 'b_king', label: '魔王スライム', make: () => makeKingSlime([0.6, 0.25, 0.85, 0.94], [0.3, 1, 0.5, 1], 40), slices: 28, res: 52, width: 1.4 },
     { id: 'b_golem', label: '溶岩ゴーレム', make: () => makeGolem([0.28, 0.2, 0.2, 1], [1, 0.5, 0.1, 1], 41), slices: 30, res: 52, width: 1.6 },
     { id: 'b_eye', label: '邪眼', make: () => makeEyeball([0.95, 0.1, 0.2, 1], 42), slices: 28, res: 52, width: 1.1 },
+    { id: 'b_dragon', label: '紅竜', make: makeDragon, slices: 30, res: 56, width: 1.8 },
+    { id: 'b_queen', label: '女王バチ', make: makeQueenBee, slices: 28, res: 52, width: 1.6 },
+    { id: 'b_mage', label: '大魔導士', make: makeArchmage, slices: 30, res: 52, width: 1.3 },
     // ---- アイテム専用 ----
     { id: 'i_heart', label: 'ハート', make: makeHeart, slices: 18, res: 36, width: 0.8 },
     { id: 'i_magnet', label: 'マグネット', make: makeMagnet, slices: 18, res: 36, width: 0.8 },
