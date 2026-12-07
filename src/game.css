@@ -321,3 +321,16 @@ body.in-battle #quick-box { top: 214px; }
 .talent button { font-size: 12px; padding: 5px 8px; }
 .talent button:disabled { opacity: 0.45; cursor: not-allowed; }
 .talent.maxed { border-color: rgba(255, 209, 102, 0.6); }
+
+/* ---- 性能比較バーの追加ボタン・BGM・節約レポート ---- */
+#sandbox-bar .bar-sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
+#sandbox-bar button.on { outline: 2px solid var(--accent); background: rgba(255, 181, 71, 0.18); }
+.bgm-title { font-size: 10.5px; color: var(--muted); margin: -4px 0 0 22px; min-height: 1em; }
+.report-box { margin: -4px 0 14px; text-align: left; font-size: 12px; }
+.report-box .rp-head { font-weight: 800; color: var(--cyan, #5ce1ff); text-align: center; margin-bottom: 6px; }
+.report-box .rp-row { display: grid; grid-template-columns: 9.5em 1fr 5.5em; align-items: center; gap: 6px; margin: 3px 0; }
+.report-box .rp-track { height: 10px; border-radius: 5px; background: rgba(255, 255, 255, 0.07); overflow: hidden; }
+.report-box .rp-fill { height: 100%; border-radius: 5px; }
+.report-box .rp-val { text-align: right; font-family: Consolas, monospace; }
+.report-box .rp-note { margin-top: 6px; color: #cfd4e4; text-align: center; line-height: 1.5; }
+.report-box .rp-note b { color: #ffd166; }

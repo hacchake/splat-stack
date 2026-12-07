@@ -5,6 +5,7 @@ import {
   type ScanWave, type WorldAsset, type WorldCamera, type WorldInstance, type WorldParticle, type WorldRenderStats,
 } from './world';
 import type { PaletteMode } from './postprocess';
+import { ChipBgm, SONG_TITLES, type SongId } from './bgm';
 import { computeStats, type SplatData } from './splat';
 import { eulerToM3, mul3, I3, type M3, type V3 } from './math';
 import { loadSpriteFiles, spritesToGaussians } from './sprites';
@@ -322,6 +323,71 @@ const TALENTS: TalentDef[] = [
 const tl = (id: string) => meta.talents[id] ?? 0;
 const talentCost = (t: TalentDef, l: number) => t.base * (l + 1);
 
+// ---------------- 地形：ぬかるみ（減速）・氷（滑る）・加速板（ダッシュ）。部屋ごとに配置が変わる ----------------
+type ZoneType = 'slow' | 'ice' | 'boost';
+interface Zone { x: number; z: number; r: number; type: ZoneType; dir: number }
+const zones: Zone[] = [];
+type RGB3 = [number, number, number];
+interface BiomeTerrain { slowName: string; slowCol: RGB3; iceCol: RGB3; boostCol: RGB3; slow: number; ice: number; boost: number; rSlow: [number, number]; rIce: [number, number]; tip: string }
+const BIOME_TERRAIN: BiomeTerrain[] = [
+  { slowName: 'ぬかるみ', slowCol: [0.36, 0.25, 0.15], iceCol: [0.6, 0.8, 0.95], boostCol: [1.0, 0.78, 0.22], slow: 16, ice: 0, boost: 9, rSlow: [2.0, 3.2], rIce: [3, 5], tip: '🟫ぬかるみは減速、⏩加速板でダッシュ体当たり！' },
+  { slowName: '流砂', slowCol: [0.6, 0.43, 0.22], iceCol: [0.6, 0.8, 0.95], boostCol: [1.0, 0.55, 0.2], slow: 20, ice: 0, boost: 6, rSlow: [2.8, 4.6], rIce: [3, 5], tip: '🏜️ 流砂に足を取られるな！' },
+  { slowName: '深い雪', slowCol: [0.98, 0.99, 1.0], iceCol: [0.55, 0.78, 0.96], boostCol: [0.4, 0.9, 1.0], slow: 8, ice: 20, boost: 6, rSlow: [2.0, 3.0], rIce: [3.2, 5.6], tip: '🧊 氷の上はツルツル滑る！' },
+  { slowName: 'バグ領域', slowCol: [0.55, 0.12, 0.45], iceCol: [0.6, 0.8, 0.95], boostCol: [0.2, 0.95, 1.0], slow: 10, ice: 0, boost: 16, rSlow: [2.0, 3.4], rIce: [3, 5], tip: '⏩ 加速レーンを乗り継げ！' },
+];
+/** バイオームごとに出やすい敵（重み×1.8） */
+const BIOME_FAV: string[][] = [
+  ['hopper', 'leaper', 'healer', 'splitter'],
+  ['orbiter', 'mineLayer', 'spreader', 'bomber'],
+  ['wisp', 'blinker', 'tank', 'charger'],
+  ['sniper', 'shooter', 'summoner', 'blinker'],
+];
+const terrainOf = (biome: number) => BIOME_TERRAIN[biome % BIOME_TERRAIN.length];
+
+function generateZones() {
+  zones.length = 0;
+  const T = terrainOf(game.biome);
+  const lim = FIELD_HALF - 6;
+  const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+  const place = (): [number, number] => {
+    for (let k = 0; k < 20; k++) {
+      const x = rnd(-lim, lim), z = rnd(-lim, lim);
+      if (Math.hypot(x, z) > 7) return [x, z];
+    }
+    return [lim, lim];
+  };
+  for (let i = 0; i < T.slow; i++) { const [x, z] = place(); zones.push({ x, z, r: rnd(T.rSlow[0], T.rSlow[1]), type: 'slow', dir: 0 }); }
+  for (let i = 0; i < T.ice; i++) { const [x, z] = place(); zones.push({ x, z, r: rnd(T.rIce[0], T.rIce[1]), type: 'ice', dir: 0 }); }
+  // 加速板は2〜3枚ずつ同じ向きに並べてレーンにする
+  for (let i = 0; i < T.boost; i++) {
+    const [x, z] = place();
+    const dir = Math.floor(Math.random() * 8) * (Math.PI / 4);
+    const n = 2 + (Math.random() < 0.4 ? 1 : 0);
+    for (let k = 0; k < n; k++) {
+      zones.push({ x: clampField(x + Math.cos(dir) * k * 3.4, 4), z: clampField(z + Math.sin(dir) * k * 3.4, 4), r: 1.25, type: 'boost', dir });
+    }
+  }
+}
+
+const ZONE_PRI: Record<ZoneType, number> = { slow: 1, ice: 2, boost: 3 };
+function zoneAt(x: number, z: number): Zone | null {
+  let best: Zone | null = null;
+  for (const zn of zones) {
+    const dx = x - zn.x, dz = z - zn.z;
+    if (dx * dx + dz * dz < zn.r * zn.r && (!best || ZONE_PRI[zn.type] > ZONE_PRI[best.type])) best = zn;
+  }
+  return best;
+}
+function zoneColor(zn: Zone): RGB3 {
+  const T = terrainOf(game.biome);
+  return zn.type === 'slow' ? T.slowCol : zn.type === 'ice' ? T.iceCol : T.boostCol;
+}
+/** 地面タイルの色（ゾーンの上だけ塗り替える） */
+const groundTint = (x: number, z: number): RGB3 | null => {
+  const zn = zoneAt(x, z);
+  return zn ? zoneColor(zn) : null;
+};
+
 // ---------------- スクロールステージ（バイオーム＆チャンク生成の飾りオブジェクト） ----------------
 type Pal = { grass1: [number, number, number]; grass2: [number, number, number]; road: [number, number, number]; cliff: [number, number, number] };
 interface Biome { name: string; pal: Pal | null; decor: string[] }
@@ -472,6 +538,17 @@ const game = {
   pendingPicks: 0,
   dmgMul: 1.0,
   roomFadeAt: 0,
+  padTimer: 0,
+  // ボス撃破のスロー＆輪切り分解の見せ場
+  slowUntil: 0,
+  burstAt: 0,
+  caption: null as null | { text: string; sub: string; until: number },
+  // 節約レポート（倒した敵を3DGSのまま置いていたら…）
+  rep: { raw: 0, gs: 0, px: 0, gauss: 0, quads: 0 },
+  // 性能比較：境目ドラッグ比較・デモ
+  wipe: false,
+  wipeX: 0.5,
+  demo: null as null | { i: number; t: number },
 
   // カスタム召喚データ保持
   customPending: null as null | { name: string; data: SplatData; R: M3; assetId: string },
@@ -663,6 +740,11 @@ function startBattle() {
   game.gold = 0;
   game.portal = null;
   game.pendingPicks = 0;
+  game.padTimer = 0;
+  game.slowUntil = 0;
+  game.burstAt = 0;
+  game.caption = null;
+  game.rep = { raw: 0, gs: 0, px: 0, gauss: 0, quads: 0 };
   game.kills = 0;
   game.score = 0;
   game.totalSavedBytes = 0;
@@ -863,6 +945,7 @@ function beginWave(n: number) {
     chunks.clear();
     if (game.player) updateChunks(game.player.x, game.player.z);
   }
+  generateZones();
   const stageName = BIOMES[game.biome % BIOMES.length].name;
   if (room === 5 || room === ROOMS) {
     game.waveQuota = 0;
@@ -873,7 +956,7 @@ function beginWave(n: number) {
     for (let i = 0; i < 4; i++) spawnEnemy((i / 4) * Math.PI * 2 + Math.random());
     showBanner(
       room === 1 ? `CHAPTER ${ch}` : `STAGE ${ch}-${room}`,
-      `${stageName}　野生の3DGSを ${game.waveQuota} 体スタック化せよ！`,
+      room === 1 ? `${stageName}　${terrainOf(game.biome).tip}` : `${stageName}　野生の3DGSを ${game.waveQuota} 体スタック化せよ！`,
       room === 1 ? '#5ce1ff' : '#ffb547', room === 1 ? 3.0 : 2.4,
     );
   }
@@ -1128,6 +1211,8 @@ function spawnEnemy(forceAngle?: number, asBoss = false) {
   if (w >= 5) table.push(['blinker', 8], ['mineLayer', 7]);
   if (w >= 6) table.push(['sniper', 7], ['summoner', 5]);
   if (w >= 7) table.push(['spreader', 7]);
+  const fav = BIOME_FAV[game.biome % BIOME_FAV.length];
+  for (const t of table) if (fav.includes(t[0])) t[1] *= 1.8;
   let total = 0;
   for (const [, wt] of table) total += wt;
   let r = Math.random() * total;
@@ -1242,6 +1327,11 @@ function damageEnemy(
   if (!e.isEnemy || e.hp === undefined || e.maxHp === undefined || e.hp <= 0 || (game.mode === 'battle' && game.battleOver)) return;
   if (game.mode === 'battle') dmg *= game.dmgMul;
   e.hp = Math.max(0, e.hp - dmg);
+  // ダメージ数（大きい一撃はオレンジで大きく）
+  if (game.mode === 'battle' && dmg >= 1 && popups.length < 90) {
+    const big = isHeavy || dmg >= 60;
+    addPopup(e.x + (Math.random() - 0.5) * 0.6, e.asset.worldHeight * e.scale + 0.3, e.z, String(Math.round(dmg)), big ? '#ffb547' : '#ffffff', big ? 0.95 : 0.68);
+  }
   e.hitFlash = 1.0;
   e.wobbleAmp = Math.max(e.wobbleAmp, isHeavy ? 0.42 : 0.24);
   e.squash = isHeavy ? 0.72 : 0.84;
@@ -1279,6 +1369,24 @@ function killEnemy(e: WorldInstance) {
   const savedBytes = Math.max(0, e.asset.splatGpuBytes * densityMul - afterBytes);
   game.totalSavedBytes += savedBytes;
   const savedMB = savedBytes / 1048576;
+  if (game.mode === 'battle') {
+    game.rep.raw += e.asset.splatGpuBytes * densityMul;
+    game.rep.gs += e.asset.gstackGpuBytes * (e.isBoss ? 1.8 : 1.0);
+    game.rep.px += e.asset.pixelGpuBytes;
+    game.rep.gauss += Math.round(e.asset.splatCount * densityMul);
+    game.rep.quads += e.asset.finished.slices.length;
+  }
+  if (e.isBoss && game.mode === 'battle') {
+    // スローモーション＋層がバラッと分かれる演出で「中身は輪切り画像の束」を見せる
+    const nowMs = performance.now();
+    game.slowUntil = nowMs + 1300;
+    game.burstAt = nowMs;
+    game.caption = {
+      text: '🔍 中身は輪切り画像の束！',
+      sub: `ガウシアン ${Math.round(e.asset.splatCount * densityMul).toLocaleString()} 個 → 板 ${e.asset.finished.slices.length} 枚（描く数 1/${Math.round((e.asset.splatCount * densityMul) / Math.max(1, e.asset.finished.slices.length))}）。並べ替えも要らない`,
+      until: nowMs + 4200,
+    };
+  }
   addSliceBurst(e, style);
 
   game.kills++;
@@ -1428,6 +1536,7 @@ function endBattle(title: string) {
   ranking.sort((a, b) => b.score - a.score);
   ranking = ranking.slice(0, 5);
   try { localStorage.setItem(RANK_KEY, JSON.stringify(ranking)); } catch { /* 保存不可環境は無視 */ }
+  renderSavingsReport();
   const rankBox = $('res-rank');
   rankBox.innerHTML = '';
   const isNew = ranking[0] === entry;
@@ -1442,6 +1551,25 @@ function endBattle(title: string) {
     rankBox.appendChild(row);
   });
   $('battle-result').hidden = false;
+}
+
+/** 結果画面の「VRAM節約レポート」：倒した敵を3DGSのまま置いていたら…を3方式の棒グラフで */
+function renderSavingsReport() {
+  const box = $('res-report');
+  const r = game.rep;
+  if (r.raw <= 0) { box.innerHTML = ''; return; }
+  const mb = (b: number) => b / 1048576;
+  const rows: [string, number, string][] = [
+    ['🌫️ ① 元の3DGSのまま', r.raw, '#ffb547'],
+    ['🌀 ② ガウシアン・スタック', r.gs, '#c084fc'],
+    ['🧱 ③ スプライトスタック', r.px, '#5ce1ff'],
+  ];
+  const ratio = r.px > 0 ? r.raw / r.px : 0;
+  box.innerHTML = '<div class="rp-head">📉 VRAM節約レポート（倒した ' + game.kills + ' 体を残しておいた場合）</div>'
+    + rows.map(([name, v, col]) => `<div class="rp-row"><span>${name}</span><div class="rp-track"><div class="rp-fill" style="width:${Math.max(1.5, (v / r.raw) * 100).toFixed(1)}%;background:${col}"></div></div><span class="rp-val">${mb(v).toFixed(1)} MB</span></div>`).join('')
+    + `<div class="rp-note">描くものは <b>ガウシアン ${r.gauss.toLocaleString()} 個</b> → <b>板 ${r.quads.toLocaleString()} 枚</b>（<b>1/${Math.max(1, Math.round(r.gauss / Math.max(1, r.quads)))}</b>）、毎フレームの並べ替えも不要に。`
+    + (ratio >= 1.2 ? `メモリは <b>1/${ratio >= 10 ? ratio.toFixed(0) : ratio.toFixed(1)}</b>。` : `小さな敵は輪切り画像のほうが大きくなるのでメモリ差は小さめ（大きな建物ほど効く → 性能比較タブで確認）。`)
+    + '</div>';
 }
 
 // ---------------- ローグライト・スキルツリー ----------------
@@ -1730,7 +1858,7 @@ const keys = new Set<string>();
  * Shift の有無で文字が変わったりして keydown と keyup が食い違い「押しっぱなし」が残るため使わない
  */
 const KEY_MAP: Record<string, string> = {
-  KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', KeyE: 'e', KeyV: 'v', KeyF: 'f',
+  KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', KeyE: 'e', KeyV: 'v', KeyF: 'f', KeyM: 'm',
   ArrowUp: 'arrowup', ArrowDown: 'arrowdown', ArrowLeft: 'arrowleft', ArrowRight: 'arrowright',
   ShiftLeft: 'shift', ShiftRight: 'shift', Space: 'space',
 };
@@ -1745,7 +1873,7 @@ document.addEventListener('change', (e) => {
 
 /** e.code が空で届く環境（IME経由など）向けの予備：keyCode → 操作名 */
 const KEYCODE_MAP: Record<number, string> = {
-  87: 'w', 65: 'a', 83: 's', 68: 'd', 69: 'e', 86: 'v', 70: 'f',
+  87: 'w', 65: 'a', 83: 's', 68: 'd', 69: 'e', 86: 'v', 70: 'f', 77: 'm',
   38: 'arrowup', 40: 'arrowdown', 37: 'arrowleft', 39: 'arrowright', 16: 'shift', 32: 'space',
 };
 const keyName = (e: KeyboardEvent): string | undefined => KEY_MAP[e.code] ?? (e.code ? undefined : KEYCODE_MAP[e.keyCode]);
@@ -1808,6 +1936,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (k === 'e' && !game.recording && !game.pausedForModal) jumpOrSlamPlayer();
   if (k === 'f' && !game.recording) setMouseFollow(!mouseFollow);
+  if (k === 'm') setBgm(!bgm.enabled);
   if (k === 'v' && !game.recording && !game.pausedForModal) {
     const order: ViewMode[] = ['single', 'split2', 'split3'];
     setViewMode(order[(order.indexOf(game.viewMode) + 1) % order.length]);
@@ -2267,6 +2396,8 @@ function handleDioramaClick(clientX: number, clientY: number) {
 
 // ---------------- モード切替・実験バー・UIボタン ----------------
 function setPlayMode(mode: PlayMode) {
+  if (game.mode === 'battle' && mode !== 'battle' && !game.battleOver && game.player) saveBattle();
+  if (game.mode === 'sandbox' && mode !== 'sandbox') stopSandboxExtras();
   if (game.userPaused) setPaused(false);
   game.mode = mode;
   game.pausedForModal = false;
@@ -2284,7 +2415,8 @@ function setPlayMode(mode: PlayMode) {
   $('meta-modal').hidden = true;
 
   if (mode === 'battle') {
-    startBattle();
+    if (battleSnap) restoreBattle();
+    else startBattle();
   } else if (mode === 'sandbox') {
     populateSandbox(26, true);
     toast('📊 性能比較モード：下のボタンでオブジェクトを増やし、3DGSとドット絵のメモリ・GPU差を比較できます！', false, 5500);
@@ -2295,8 +2427,62 @@ function setPlayMode(mode: PlayMode) {
 }
 
 $('play-modes').querySelectorAll('button').forEach((b) => {
-  b.addEventListener('click', () => setPlayMode(b.dataset.mode as PlayMode));
+  b.addEventListener('click', () => {
+    // バトル中にバトルのタブを押しても、やり直しにはしない
+    if (b.dataset.mode === 'battle' && game.mode === 'battle' && !game.battleOver) return;
+    setPlayMode(b.dataset.mode as PlayMode);
+  });
 });
+
+// ---- バトルの続きを保存しておく（性能比較・ジオラマへ行って戻っても続きから） ----
+const UI_KEYS = new Set(['mode', 'theme', 'targetStyle', 'explodeMul', 'outline', 'selectedProp', 'autoDrive', 'turntable', 'autoAngle',
+  'recording', 'recCancel', 'pausedForModal', 'userPaused', 'viewMode', 'singleStyle', 'compareStyle', 'playerKind', 'customPending', 'wipe', 'wipeX', 'demo']);
+interface BattleSnap {
+  g: Record<string, unknown>;
+  arrays: unknown[][];
+  chunks: [string, WorldInstance[]][];
+  zones: Zone[];
+  camX: number; camZ: number;
+  banner: Banner | null;
+  upgradeOpen: boolean;
+  roomOpen: boolean;
+}
+let battleSnap: BattleSnap | null = null;
+const battleArrays = () => [instances, waves, particles, popups, satellites, projectiles, hazards, sliceBursts, pShots, beams, puddles, delayed] as unknown[][];
+function saveBattle() {
+  const g: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(game)) if (!UI_KEYS.has(k)) g[k] = v;
+  battleSnap = {
+    g,
+    arrays: battleArrays().map((a) => a.slice()),
+    chunks: [...chunks.entries()],
+    zones: zones.slice(),
+    camX: cam.x, camZ: cam.z,
+    banner,
+    upgradeOpen: !$('upgrade-modal').hidden,
+    roomOpen: !$('room-modal').hidden,
+  };
+}
+function restoreBattle() {
+  const sn = battleSnap;
+  if (!sn) return;
+  battleSnap = null;
+  Object.assign(game, sn.g);
+  battleArrays().forEach((a, i) => { a.length = 0; for (const v of sn.arrays[i]) a.push(v); });
+  chunks.clear();
+  for (const [k, v] of sn.chunks) chunks.set(k, v);
+  zones.length = 0;
+  zones.push(...sn.zones);
+  cam.x = sn.camX; cam.z = sn.camZ;
+  banner = sn.banner;
+  syncTargetStyle();
+  updateSkillBar();
+  updateBattleHud(0);
+  if (sn.upgradeOpen) { $('upgrade-modal').hidden = false; game.pausedForModal = true; }
+  else if (sn.roomOpen) { $('room-modal').hidden = false; game.pausedForModal = true; }
+  else setPaused(true);
+  toast('⚔️ バトルの続きから再開します（P / Esc で再開）', false, 4500);
+}
 
 $('res-retry').onclick = () => startBattle();
 $('res-meta').onclick = () => openMetaModal();
@@ -2405,6 +2591,7 @@ $('perf-toggle').onclick = () => {
 
 // 性能比較・実験バーのボタン
 $('sb-add10').onclick = () => {
+  stopSandboxExtras();
   if (instances.length >= 160) {
     toast('最大数（160個）に達しました！左上のメモリ・FPS変化をご覧ください');
     return;
@@ -2424,6 +2611,7 @@ $('sb-add10').onclick = () => {
 
 // 性能比較バーの①②③ボタン：1画面ならその方式に切替（2・3画面なら1画面に戻して切替）
 const sandboxStyleButton = (st: RenderStyle) => () => {
+  stopSandboxExtras();
   if (game.viewMode !== 'single') setViewMode('single');
   setDisplayStyle(st);
 };
@@ -2436,7 +2624,191 @@ $<HTMLSelectElement>('stack-style-select').onchange = (e) => {
   if (v === 'stack' || v === 'gstack' || v === 'raw3dgs') setDisplayStyle(v);
 };
 
+// ---------------- 性能比較：負荷テスト／境目ドラッグ比較／デモ（自動） ----------------
+let perfFps = 0;
+let wipeStats: [WorldRenderStats, WorldRenderStats] | null = null;
+const BENCH_ORDER: RenderStyle[] = ['raw3dgs', 'gstack', 'stack'];
+const BENCH_N = 160;
+interface BenchRow { st: RenderStyle; fps: number; mb: number }
+let bench: null | { idx: number; t: number; frames: number; time: number; mb: number; rows: BenchRow[] } = null;
+let benchResult: null | { rows: BenchRow[]; until: number } = null;
+
+/** トーストを出さずに表示方式を切り替える（デモ・計測用） */
+function quietStyle(st: RenderStyle | 'split3') {
+  if (st === 'split3') {
+    game.viewMode = 'split3';
+  } else {
+    game.viewMode = 'single';
+    game.singleStyle = st;
+  }
+  $<HTMLSelectElement>('view-mode-select').value = game.viewMode;
+  syncStyleSelect();
+  syncTargetStyle();
+}
+/** デモ・負荷テストの前の表示方式（終わったら戻す） */
+let savedView: null | { vm: ViewMode; st: RenderStyle } = null;
+function rememberView() { if (!savedView) savedView = { vm: game.viewMode, st: game.singleStyle }; }
+function sliderExplode() { return parseFloat($<HTMLInputElement>('explode-range').value) || 1; }
+
+function setWipe(on: boolean) {
+  game.wipe = on;
+  if (on) { rememberView(); game.wipeX = 0.5; quietStyle('stack'); }
+  $('sb-wipe').classList.toggle('on', on);
+}
+
+function stopSandboxExtras() {
+  if (game.demo) {
+    game.demo = null;
+    game.explodeMul = sliderExplode();
+    $('sb-demo').classList.remove('on');
+  }
+  bench = null;
+  $('sb-load').classList.remove('on');
+  if (game.wipe) setWipe(false);
+  if (savedView) {
+    const v = savedView;
+    savedView = null;
+    game.singleStyle = v.st;
+    if (v.vm === 'single') quietStyle(v.st);
+    else { game.viewMode = v.vm; $<HTMLSelectElement>('view-mode-select').value = v.vm; syncStyleSelect(); syncTargetStyle(); }
+  }
+}
+
+function startBench() {
+  if (game.mode !== 'sandbox') return;
+  stopSandboxExtras();
+  populateSandbox(BENCH_N, true);
+  for (const inst of instances) if (!inst.isPlayer) inst.scale *= 0.62;
+  bench = { idx: 0, t: 0, frames: 0, time: 0, mb: 0, rows: [] };
+  benchResult = null;
+  rememberView();
+  quietStyle(BENCH_ORDER[0]);
+  $('sb-load').classList.add('on');
+  sfx('boss');
+  toast(`🔥 負荷テスト：${BENCH_N}個で ①→②→③ を4秒ずつ計測します`, false, 4000);
+}
+
+function stepBench(realDt: number, stats: WorldRenderStats) {
+  if (!bench) return;
+  bench.t += realDt;
+  if (bench.t > 1.0) { bench.frames++; bench.time += realDt; bench.mb = stats.activeVramBytes / 1048576; }
+  if (bench.t < 4.2) return;
+  bench.rows.push({ st: BENCH_ORDER[bench.idx], fps: bench.frames / Math.max(1e-3, bench.time), mb: bench.mb });
+  bench.idx++;
+  if (bench.idx >= BENCH_ORDER.length) {
+    benchResult = { rows: bench.rows, until: performance.now() + 16000 };
+    bench = null;
+    $('sb-load').classList.remove('on');
+    stopSandboxExtras();
+    sfx('win');
+  } else {
+    bench.t = 0; bench.frames = 0; bench.time = 0;
+    quietStyle(BENCH_ORDER[bench.idx]);
+  }
+}
+
+interface DemoStep { dur: number; cap: string; enter: () => void; tick?: (t: number) => void }
+const DEMO_STEPS: DemoStep[] = [
+  { dur: 6, cap: '① 元の3DGS：数万個のガウシアンを毎フレーム並べ替えて描く。きれいだけど重い', enter: () => { populateSandbox(26, true); quietStyle('raw3dgs'); } },
+  { dur: 6, cap: '② ガウシアン・スタック：輪切りにして事前に並べておくので、毎フレームの並べ替えが要らない', enter: () => quietStyle('gstack') },
+  { dur: 6, cap: '③ スプライトスタック：輪切りを画像に焼いて重ねるだけ。メモリはおよそ1/10', enter: () => quietStyle('stack') },
+  {
+    dur: 8, cap: '境目の左が ① 元の3DGS、右が ③ スプライトスタック。見た目はほぼ同じ、中身はこんなに違う',
+    enter: () => { game.wipe = true; game.wipeX = 0.5; quietStyle('stack'); },
+    tick: (t) => { game.wipeX = 0.5 + 0.34 * Math.sin(t * 1.1); },
+  },
+  {
+    dur: 6, cap: '層のすき間を広げると…　中身は「輪切り画像の束」！',
+    enter: () => { game.wipe = false; quietStyle('stack'); },
+    tick: (t) => { game.explodeMul = 1 + 1.9 * Math.sin(Math.min(1, t / 5.2) * Math.PI); },
+  },
+  { dur: 7, cap: '160個に増やすと…　① 元の3DGSはメモリもFPSも苦しい', enter: () => { populateSandbox(160, true); for (const i of instances) if (!i.isPlayer) i.scale *= 0.62; quietStyle('raw3dgs'); } },
+  { dur: 7, cap: '③ スプライトスタックなら、この数でも軽々', enter: () => quietStyle('stack') },
+  { dur: 8, cap: '3方式を並べて比較：③ スプライトスタック ／ ② ガウシアン・スタック ／ ① 元の3DGS', enter: () => quietStyle('split3') },
+];
+
+function startDemo() {
+  if (game.mode !== 'sandbox') return;
+  stopSandboxExtras();
+  benchResult = null;
+  rememberView();
+  game.demo = { i: -1, t: 0 };
+  $('sb-demo').classList.add('on');
+  nextDemoStep();
+  toast('🎬 デモを自動再生します（もう一度押すと止まります）', false, 3500);
+}
+function nextDemoStep() {
+  const d = game.demo;
+  if (!d) return;
+  d.i = (d.i + 1) % DEMO_STEPS.length;
+  d.t = 0;
+  game.wipe = false;
+  game.explodeMul = sliderExplode();
+  DEMO_STEPS[d.i].enter();
+  sfx('convert');
+}
+function stepDemo(realDt: number) {
+  const d = game.demo;
+  if (!d) return;
+  d.t += realDt;
+  cam.yaw += realDt * 0.16;
+  const st = DEMO_STEPS[d.i];
+  st.tick?.(d.t);
+  if (d.t >= st.dur) nextDemoStep();
+}
+
+$('sb-load').onclick = () => (bench ? stopSandboxExtras() : startBench());
+$('sb-wipe').onclick = () => { const on = !game.wipe; stopSandboxExtras(); setWipe(on); if (on) toast('↔️ 境目をドラッグ：左＝① 元の3DGS ／ 右＝③ スプライトスタック', false, 4500); };
+$('sb-demo').onclick = () => (game.demo ? stopSandboxExtras() : startDemo());
+
+// 境目のドラッグ（カメラ操作より先に横取りする）
+let wipeDrag = false;
+window.addEventListener('pointerdown', (e) => {
+  if (game.mode !== 'sandbox' || !game.wipe || !(e.target instanceof HTMLCanvasElement)) return;
+  const r = canvas.getBoundingClientRect();
+  if (Math.abs(e.clientX - (r.left + game.wipeX * r.width)) > 30) return;
+  wipeDrag = true;
+  if (game.demo) { game.demo = null; $('sb-demo').classList.remove('on'); }
+  e.stopPropagation();
+  e.preventDefault();
+}, true);
+window.addEventListener('pointermove', (e) => {
+  if (!wipeDrag) return;
+  const r = canvas.getBoundingClientRect();
+  game.wipeX = Math.max(0.04, Math.min(0.96, (e.clientX - r.left) / r.width));
+  e.stopPropagation();
+}, true);
+window.addEventListener('pointerup', () => { wipeDrag = false; }, true);
+
+// ---------------- チップチューンBGM ----------------
+const BGM_KEY = 'splatStackWorld.bgm';
+const bgm = new ChipBgm(() => {
+  if (!audioCtx) audioCtx = new AudioContext();
+  return audioCtx;
+});
+let bgmTitleShown: SongId | null = null;
+function setBgm(on: boolean) {
+  bgm.setEnabled(on);
+  $<HTMLInputElement>('chk-bgm').checked = on;
+  try { localStorage.setItem(BGM_KEY, on ? '1' : '0'); } catch { /* 保存不可環境は無視 */ }
+  bgmTitleShown = null;
+  if (!on) $('bgm-title').textContent = '';
+}
+$<HTMLInputElement>('chk-bgm').onchange = (e) => setBgm((e.target as HTMLInputElement).checked);
+setBgm(localStorage.getItem(BGM_KEY) !== '0');
+const BIOME_SONGS: SongId[] = ['meadow', 'desert', 'snow', 'cyber'];
+function updateBgm() {
+  const id: SongId = game.mode !== 'battle' ? 'bench' : game.bossAlive ? 'boss' : BIOME_SONGS[game.biome % BIOME_SONGS.length];
+  bgm.play(id);
+  bgm.setDuck(game.userPaused || (game.mode === 'battle' && game.battleOver));
+  if (bgm.enabled && bgmTitleShown !== id) {
+    bgmTitleShown = id;
+    $('bgm-title').textContent = `♪ ${SONG_TITLES[id]}`;
+  }
+}
+
 $('sb-reset').onclick = () => {
+  stopSandboxExtras();
   populateSandbox(26, true);
   toast('標準の26個にリセットしました');
 };
@@ -2700,8 +3072,32 @@ function stepWorld(dt: number) {
           il = mag;
         }
       }
-      const maxSpeed = (boosting ? 8.8 : 5.7) * game.speedMul;
-      const accel = il > 0.05 ? (boosting ? 15 : 19) : 9.5;
+      // 地形：ぬかるみ（減速）・氷（滑る）・加速板（ダッシュ）
+      let zSpeed = 1, zAccel = 1;
+      if (game.mode === 'battle' && p.y < 0.15 && zones.length) {
+        const zn = zoneAt(p.x, p.z);
+        if (zn?.type === 'slow') {
+          zSpeed = 0.5;
+          if (Math.random() < dt * 12) spawnParticles(p.x, 0.02, p.z, 1, zoneColor(zn), 0.8);
+        } else if (zn?.type === 'ice') {
+          zAccel = 0.14;
+          zSpeed = 1.15;
+        } else if (zn?.type === 'boost' && game.padTimer < 0.45) {
+          game.vx = Math.cos(zn.dir) * 14 * game.speedMul;
+          game.vz = Math.sin(zn.dir) * 14 * game.speedMul;
+          game.padTimer = 0.75;
+          sfx('pulse');
+          spawnParticles(p.x, 0.1, p.z, 8, zoneColor(zn), 2.2);
+          addPopup(p.x, 1.3, p.z, '⏩ DASH!', '#ffd166', 0.9);
+        }
+      }
+      if (game.padTimer > 0) {
+        game.padTimer -= dt;
+        zSpeed = Math.max(zSpeed, 2.3);
+        zAccel = Math.min(zAccel, 0.25);
+      }
+      const maxSpeed = (boosting ? 8.8 : 5.7) * game.speedMul * zSpeed;
+      const accel = (il > 0.05 ? (boosting ? 15 : 19) : 9.5) * zAccel;
       game.vx += (wx * maxSpeed - game.vx) * Math.min(1, accel * dt);
       game.vz += (wz * maxSpeed - game.vz) * Math.min(1, accel * dt);
 
@@ -3199,6 +3595,10 @@ function stepWorld(dt: number) {
         }
       }
 
+      if (zones.length && e.y <= 0.05 && !e.isBoss) {
+        const zn = zoneAt(e.x, e.z);
+        if (zn?.type === 'slow') { e.vx *= Math.exp(-5 * dt); e.vz *= Math.exp(-5 * dt); }
+      }
       e.x = clampField(e.x + e.vx * dt, e.asset.radius * e.scale * 0.6);
       e.z = clampField(e.z + e.vz * dt, e.asset.radius * e.scale * 0.6);
       if (Math.hypot(e.vx, e.vz) > 0.2) {
@@ -3556,6 +3956,7 @@ function updatePerfHud(dt: number, stats: WorldRenderStats) {
   uiTimer = 0;
 
   const fps = perfFrames / Math.max(1e-4, perfAccum);
+  perfFps = fps;
   perfAccum = 0;
   perfFrames = 0;
 
@@ -3757,6 +4158,12 @@ function drawMinimap(dpr: number) {
     ctx.arc(qx, qy, r * dpr, 0, Math.PI * 2);
     ctx.fill();
   };
+  for (const zn of zones) {
+    const c = zoneColor(zn);
+    ctx.globalAlpha = zn.type === 'boost' ? 0.9 : 0.55;
+    dot(zn.x, zn.z, Math.max(1.2, zn.r * k / dpr), `rgb(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)})`);
+  }
+  ctx.globalAlpha = 1;
   for (const inst of instances) {
     if ((inst as any).isDecor || inst.isPlayer || inst.isStar || (inst as any).isSatellite) continue;
     const item = (inst as any).item as ItemKind | undefined;
@@ -3788,6 +4195,34 @@ function drawMinimap(dpr: number) {
 
 function drawWorldFx(W: number, H: number, renderCam: WorldCamera, dpr: number) {
   const sp = Math.sin(renderCam.pitch);
+
+  // 加速板：流れる矢印（≫）
+  if (game.mode === 'battle' && zones.length) {
+    const tt = (performance.now() * 0.0018) % 1;
+    fxCtx.save();
+    fxCtx.lineCap = 'round';
+    fxCtx.lineJoin = 'round';
+    for (const zn of zones) {
+      if (zn.type !== 'boost') continue;
+      const [cx, cy] = world.project(zn.x, 0, zn.z, renderCam, W, H);
+      if (cx < -60 || cx > W + 60 || cy < -60 || cy > H + 60) continue;
+      const dx = Math.cos(zn.dir), dz = Math.sin(zn.dir);
+      const px = -dz, pz = dx;
+      for (let k = 0; k < 3; k++) {
+        const off = (k - 1) * 0.55 + tt * 0.55 - 0.27;
+        const bx = zn.x + dx * off, bz = zn.z + dz * off;
+        const [ax, ay] = world.project(bx + dx * 0.32, 0.02, bz + dz * 0.32, renderCam, W, H);
+        const [lx, ly] = world.project(bx - dx * 0.1 + px * 0.5, 0.02, bz - dz * 0.1 + pz * 0.5, renderCam, W, H);
+        const [rx, ry] = world.project(bx - dx * 0.1 - px * 0.5, 0.02, bz - dz * 0.1 - pz * 0.5, renderCam, W, H);
+        fxCtx.strokeStyle = `rgba(255,255,255,${(0.35 + 0.55 * (k / 2)).toFixed(2)})`;
+        fxCtx.lineWidth = 3.5 * dpr;
+        fxCtx.beginPath();
+        fxCtx.moveTo(lx, ly); fxCtx.lineTo(ax, ay); fxCtx.lineTo(rx, ry);
+        fxCtx.stroke();
+      }
+    }
+    fxCtx.restore();
+  }
 
   // ネオン轍（地面のダメージ床）
   for (const pd of puddles) {
@@ -4297,7 +4732,8 @@ function loop() {
 
   const now = performance.now();
   checkStuckKeys(now);
-  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  const rawDt = (now - lastTime) / 1000;
+  const dt = Math.min(0.05, rawDt);
   lastTime = now;
 
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -4315,7 +4751,10 @@ function loop() {
     viewR = Math.max(9, Math.min(28, Math.hypot(halfW, halfD)));
   }
 
-  stepWorld(dt);
+  // ボス撃破直後はスローモーション
+  stepWorld(now < game.slowUntil ? dt * 0.3 : dt);
+  if (game.mode === 'sandbox') stepDemo(dt);
+  updateBgm();
 
   // スクリーンシェイクを反映した描画用カメラ
   const renderCam: WorldCamera = {
@@ -4342,23 +4781,36 @@ function loop() {
     : [pane(0, w, game.singleStyle)];
 
   const rendered: RenderedPane[] = [];
+  const battle = game.mode === 'battle';
+  const common = {
+    instances, waves, particles,
+    explodeMul: game.explodeMul * burstFactor(now), outline: game.outline,
+    themeBg: th.bg, islandPalette: battle ? stagePalette() : th.island, fieldHalf: FIELD_HALF,
+    manageTiming: false, ground: (battle ? 'field' : 'island') as 'field' | 'island',
+    groundTint: battle && zones.length ? groundTint : undefined,
+  };
   world.beginFrameTiming();
-  for (const pane of panes) {
-    const paneMin = panes.length === 1 ? Math.min(pane.w, h) : Math.min(pane.w * 1.18, h);
-    const paneCam: WorldCamera = { ...renderCam, ppu: (paneMin / 19.5) * zoomMul };
-    const battle = game.mode === 'battle';
-    const st = world.render({
-      width: pane.w, height: h, cam: paneCam, instances, waves, particles,
-      explodeMul: game.explodeMul, outline: game.outline,
-      themeBg: th.bg, islandPalette: battle ? stagePalette() : th.island, fieldHalf: FIELD_HALF,
-      viewportX: pane.x, styleOverride: pane.override, manageTiming: false,
-      ground: battle ? 'field' : 'island',
-    });
-    rendered.push({ pane, cam: paneCam, stats: st });
+  if (game.mode === 'sandbox' && game.wipe) {
+    // 境目ドラッグ比較：同じカメラで、左を①元の3DGS・右を③スプライトスタックで描く
+    const sx = Math.round(w * game.wipeX);
+    const paneCam: WorldCamera = { ...renderCam, ppu: (Math.min(w, h) / 19.5) * zoomMul };
+    const a = world.render({ ...common, width: w, height: h, cam: paneCam, viewportX: 0, styleOverride: 'raw3dgs', scissorX: [0, Math.max(1, sx)] });
+    const b = world.render({ ...common, width: w, height: h, cam: paneCam, viewportX: 0, styleOverride: 'stack', scissorX: [sx, Math.max(1, w - sx)] });
+    wipeStats = [a, b];
+    rendered.push({ pane: pane(0, w, 'stack'), cam: paneCam, stats: b });
+  } else {
+    wipeStats = null;
+    for (const pane of panes) {
+      const paneMin = panes.length === 1 ? Math.min(pane.w, h) : Math.min(pane.w * 1.18, h);
+      const paneCam: WorldCamera = { ...renderCam, ppu: (paneMin / 19.5) * zoomMul };
+      const st = world.render({ ...common, width: pane.w, height: h, cam: paneCam, viewportX: pane.x, styleOverride: pane.override });
+      rendered.push({ pane, cam: paneCam, stats: st });
+    }
   }
   world.endFrameTiming();
+  if (game.mode === 'sandbox') stepBench(rawDt, rendered[rendered.length - 1].stats);
 
-  updatePerfHud(dt, rendered[rendered.length - 1].stats);
+  updatePerfHud(rawDt, rendered[rendered.length - 1].stats);
 
   // バトル中の未圧縮3DGSメモリ負荷チェック
   let enemyUncompressedBytes = 0;
@@ -4385,6 +4837,148 @@ function loop() {
 
   const loadRatio = enemyUncompressedBytes / (game.overloadLimitMB * 1048576);
   drawFxOverlay(w, h, rendered, loadRatio);
+  drawExtraOverlay(w, h, dpr, rendered[rendered.length - 1].stats);
+}
+
+/** ボス撃破の輪切り分解：層のすき間が一瞬ぐっと開いて戻る（1.8秒） */
+function burstFactor(now: number) {
+  if (!game.burstAt) return 1;
+  const t = (now - game.burstAt) / 1800;
+  if (t >= 1) { game.burstAt = 0; return 1; }
+  return 1 + 1.6 * Math.sin(Math.PI * t);
+}
+
+/** 画面に重ねる追加表示：ボス撃破の字幕、性能比較の大きな数値・境目・デモ字幕・計測結果 */
+function drawExtraOverlay(W: number, H: number, dpr: number, stats: WorldRenderStats) {
+  const ctx = fxCtx;
+  const now = performance.now();
+  const box = (x: number, y: number, w: number, h: number, alpha = 0.72) => {
+    ctx.fillStyle = `rgba(8,10,18,${alpha})`;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 10 * dpr);
+    ctx.fill();
+  };
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  // バトル：ボス撃破の字幕
+  if (game.mode === 'battle' && game.caption && now < game.caption.until) {
+    const c = game.caption;
+    const a = Math.min(1, (c.until - now) / 500);
+    ctx.globalAlpha = a;
+    ctx.font = `bold ${Math.round(13 * dpr)}px sans-serif`;
+    const w = Math.max(ctx.measureText(c.sub).width, 200 * dpr) + 36 * dpr;
+    const y = H * 0.36;
+    box(W / 2 - w / 2, y - 30 * dpr, w, 58 * dpr);
+    ctx.fillStyle = '#5ce1ff';
+    ctx.font = `bold ${Math.round(20 * dpr)}px sans-serif`;
+    ctx.fillText(c.text, W / 2, y - 10 * dpr);
+    ctx.fillStyle = '#e6e9f2';
+    ctx.font = `${Math.round(13 * dpr)}px sans-serif`;
+    ctx.fillText(c.sub, W / 2, y + 15 * dpr);
+    ctx.globalAlpha = 1;
+  }
+
+  if (game.mode === 'sandbox') {
+    const mb = (b: number) => (b / 1048576).toFixed(1);
+    if (game.wipe && wipeStats) {
+      // 境目の線とつまみ、左右のラベル
+      const sx = W * game.wipeX;
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.fillRect(sx - 1.5 * dpr, 0, 3 * dpr, H);
+      ctx.beginPath();
+      ctx.arc(sx, H / 2, 17 * dpr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#111';
+      ctx.font = `bold ${Math.round(15 * dpr)}px sans-serif`;
+      ctx.fillText('↔', sx, H / 2 + 1 * dpr);
+      const lab = (x: number, title: string, col: string, st: WorldRenderStats) => {
+        const t2 = `VRAM ${mb(st.activeVramBytes)} MB ／ ガウシアン ${st.activeGaussians.toLocaleString()} 個 ／ 板 ${st.activeQuads.toLocaleString()} 枚`;
+        ctx.font = `${Math.round(11 * dpr)}px sans-serif`;
+        const w = Math.max(ctx.measureText(t2).width, 120 * dpr) + 24 * dpr;
+        const bx = Math.max(6 * dpr, Math.min(W - w - 6 * dpr, x - w / 2));
+        box(bx, H * 0.22, w, 46 * dpr);
+        ctx.fillStyle = col;
+        ctx.font = `bold ${Math.round(14 * dpr)}px sans-serif`;
+        ctx.fillText(title, bx + w / 2, H * 0.22 + 15 * dpr);
+        ctx.fillStyle = '#e6e9f2';
+        ctx.font = `${Math.round(11 * dpr)}px sans-serif`;
+        ctx.fillText(t2, bx + w / 2, H * 0.22 + 33 * dpr);
+      };
+      lab(sx / 2, '🌫️ ① 元の3DGS', STYLE_INFO.raw3dgs.color, wipeStats[0]);
+      lab(sx + (W - sx) / 2, '🧱 ③ スプライトスタック', STYLE_INFO.stack.color, wipeStats[1]);
+    } else if (game.viewMode === 'single') {
+      // 大きな数値：いまの方式・FPS・メモリ（3DGSのままだったら）
+      const st = game.singleStyle;
+      const raw = stats.all3dgsVramBytes;
+      const save = raw > 0 ? Math.round((1 - stats.activeVramBytes / raw) * 100) : 0;
+      const line = `${perfFps.toFixed(0)} fps　｜　VRAM ${mb(stats.activeVramBytes)} MB${st !== 'raw3dgs' ? `（3DGSのままなら ${mb(raw)} MB → -${save}%）` : ''}`;
+      ctx.font = `bold ${Math.round(17 * dpr)}px sans-serif`;
+      const w = Math.max(ctx.measureText(line).width, 260 * dpr) + 40 * dpr;
+      const y = 100 * dpr;
+      box(W / 2 - w / 2, y, w, 60 * dpr);
+      ctx.fillStyle = STYLE_INFO[st].color;
+      ctx.font = `bold ${Math.round(15 * dpr)}px sans-serif`;
+      ctx.fillText(STYLE_INFO[st].title + (bench ? `　計測中 ${bench.idx + 1}/3` : ''), W / 2, y + 18 * dpr);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `bold ${Math.round(17 * dpr)}px sans-serif`;
+      ctx.fillText(line, W / 2, y + 42 * dpr);
+    }
+
+    // デモの字幕
+    if (game.demo) {
+      const stp = DEMO_STEPS[game.demo.i];
+      ctx.font = `bold ${Math.round(16 * dpr)}px sans-serif`;
+      const w = Math.min(W - 20 * dpr, ctx.measureText(stp.cap).width + 48 * dpr);
+      const y = H - 120 * dpr;
+      box(W / 2 - w / 2, y - 24 * dpr, w, 48 * dpr, 0.8);
+      ctx.fillStyle = '#ffd166';
+      ctx.font = `${Math.round(11 * dpr)}px sans-serif`;
+      ctx.fillText(`🎬 デモ ${game.demo.i + 1} / ${DEMO_STEPS.length}`, W / 2, y - 12 * dpr);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `bold ${Math.round(16 * dpr)}px sans-serif`;
+      ctx.fillText(stp.cap, W / 2, y + 8 * dpr, W - 40 * dpr);
+      // 進み具合
+      ctx.fillStyle = 'rgba(255,209,102,0.85)';
+      ctx.fillRect(W / 2 - w / 2 + 12 * dpr, y + 20 * dpr, (w - 24 * dpr) * Math.min(1, game.demo.t / stp.dur), 2 * dpr);
+    }
+
+    // 負荷テストの結果
+    if (benchResult && now < benchResult.until) {
+      const rows = benchResult.rows;
+      const maxFps = Math.max(1, ...rows.map((r) => r.fps));
+      const maxMb = Math.max(0.01, ...rows.map((r) => r.mb));
+      const w = Math.min(W - 20 * dpr, 520 * dpr), h = 58 * dpr + rows.length * 44 * dpr;
+      const x0 = W / 2 - w / 2, y0 = H / 2 - h / 2;
+      box(x0, y0, w, h, 0.88);
+      ctx.fillStyle = '#ffb547';
+      ctx.font = `bold ${Math.round(16 * dpr)}px sans-serif`;
+      ctx.fillText(`🔥 負荷テスト結果（${BENCH_N}個）`, W / 2, y0 + 22 * dpr);
+      ctx.textAlign = 'left';
+      rows.forEach((r, i) => {
+        const y = y0 + 50 * dpr + i * 44 * dpr;
+        const info = STYLE_INFO[r.st];
+        ctx.fillStyle = info.color;
+        ctx.font = `bold ${Math.round(12.5 * dpr)}px sans-serif`;
+        ctx.fillText(info.title, x0 + 14 * dpr, y);
+        const bx = x0 + 160 * dpr, bw = w - 270 * dpr;
+        ctx.fillStyle = 'rgba(255,255,255,0.08)';
+        ctx.fillRect(bx, y - 12 * dpr, bw, 9 * dpr);
+        ctx.fillRect(bx, y + 3 * dpr, bw, 9 * dpr);
+        ctx.fillStyle = '#4ade80';
+        ctx.fillRect(bx, y - 12 * dpr, bw * (r.fps / maxFps), 9 * dpr);
+        ctx.fillStyle = info.color;
+        ctx.fillRect(bx, y + 3 * dpr, bw * (r.mb / maxMb), 9 * dpr);
+        ctx.fillStyle = '#e6e9f2';
+        ctx.font = `${Math.round(11 * dpr)}px Consolas, monospace`;
+        ctx.fillText(`${r.fps.toFixed(0)} fps`, bx + bw + 8 * dpr, y - 7 * dpr);
+        ctx.fillText(`${r.mb.toFixed(1)} MB`, bx + bw + 8 * dpr, y + 8 * dpr);
+      });
+      ctx.textAlign = 'center';
+    }
+  }
+  ctx.restore();
 }
 
 (async function boot() {
@@ -4402,6 +4996,6 @@ function loop() {
 // 開発サーバー（npm run dev）のときだけ、動作確認用に内部状態を触れるようにする（本番ビルドには入らない）
 if (import.meta.env.DEV) {
   Object.assign(window as unknown as Record<string, unknown>, {
-    __dbg: { game, meta, instances, clearWave, enterPortal, beginWave, openMetaModal, hurtPlayer, endBattle, killEnemy },
+    __dbg: { game, meta, instances, zones, clearWave, enterPortal, beginWave, openMetaModal, hurtPlayer, endBattle, killEnemy, setPlayMode, startBench, startDemo },
   });
 }

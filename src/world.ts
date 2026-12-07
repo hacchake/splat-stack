@@ -590,6 +590,10 @@ export class WorldRenderer {
     ground?: 'island' | 'field';
     /** 'field' のときのフィールドの広さ（中心から端までの距離）。省略時は無限 */
     fieldHalf?: number;
+    /** フィールドのタイル色を地形（ぬかるみ・氷・加速板など）で塗り替える。null ならそのまま */
+    groundTint?: (x: number, z: number) => [number, number, number] | null;
+    /** 分割比較の境目用：この範囲（x, 幅）だけに描く */
+    scissorX?: [number, number];
   }): WorldRenderStats {
     const gl = this.gl;
     const { width: W, height: H, cam } = params;
@@ -599,7 +603,8 @@ export class WorldRenderer {
     if (manageTiming) this.gpuTimer.begin('world');
     gl.viewport(vx, 0, W, H);
     gl.enable(gl.SCISSOR_TEST);
-    gl.scissor(vx, 0, W, H);
+    if (params.scissorX) gl.scissor(params.scissorX[0], 0, params.scissorX[1], H);
+    else gl.scissor(vx, 0, W, H);
     gl.disable(gl.DEPTH_TEST);
     gl.clearColor(params.themeBg[0], params.themeBg[1], params.themeBg[2], 1);
     gl.clearStencil(0);
@@ -608,7 +613,7 @@ export class WorldRenderer {
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
     // 1) 立体ジオラマ台座（バトルはスクロールする無限フィールド）
-    if (params.ground === 'field') this.drawScrollField(W, H, cam, params.islandPalette, params.fieldHalf);
+    if (params.ground === 'field') this.drawScrollField(W, H, cam, params.islandPalette, params.fieldHalf, params.groundTint);
     else this.drawDioramaIsland(W, H, cam, params.islandPalette);
 
     // 1.5) 敵・ボスの足元サークルリング
@@ -757,6 +762,7 @@ export class WorldRenderer {
     W: number, H: number, cam: WorldCamera,
     pal: { grass1: [number, number, number]; grass2: [number, number, number]; road: [number, number, number]; cliff: [number, number, number] },
     fieldHalf?: number,
+    groundTint?: (x: number, z: number) => [number, number, number] | null,
   ) {
     const corners = [
       this.unprojectGround(0, 0, cam, W, H), this.unprojectGround(W, 0, cam, W, H),
@@ -802,8 +808,9 @@ export class WorldRenderer {
         }
         // 数十タイルごとに縦横に走る土の小道
         const isRoad = ((i % 24) + 24) % 24 < 2 || ((j % 30) + 30) % 30 < 2;
-        const col = edge ? pal.cliff : isRoad ? pal.road : ((i + j) & 1) ? pal.grass1 : pal.grass2;
-        const k = edge ? 0.7 + h * 0.15 : 0.94 + h * 0.1 - (!isRoad && h > 0.93 ? 0.12 : 0);
+        const tint = !edge && groundTint ? groundTint((i + 0.5) * T, (j + 0.5) * T) : null;
+        const col = edge ? pal.cliff : tint ? tint : isRoad ? pal.road : ((i + j) & 1) ? pal.grass1 : pal.grass2;
+        const k = tint ? 0.9 + h * 0.12 + ((i + j) & 1 ? 0.05 : 0) : edge ? 0.7 + h * 0.15 : 0.94 + h * 0.1 - (!isRoad && h > 0.93 ? 0.12 : 0);
         const r = col[0] * k, g = col[1] * k, bl = col[2] * k;
         verts.push(
           pts[a], pts[a + 1], r, g, bl, 1, pts[b], pts[b + 1], r, g, bl, 1, pts[d], pts[d + 1], r, g, bl, 1,
