@@ -145,11 +145,11 @@ button.primary-sm { background: rgba(24, 98, 128, 0.92); border-color: var(--cya
 /* ---- 右上ミニマップ（バトル中） ---- */
 #minimap {
   position: absolute; right: 10px; top: 56px; z-index: 9;
-  width: 150px; height: 150px; border-radius: 10px;
+  width: 200px; height: 200px; border-radius: 10px;
   border: 1px solid var(--line); background: rgba(8, 12, 22, 0.72);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45); pointer-events: none;
 }
-body.in-battle #quick-box { top: 214px; }
+body.in-battle #quick-box { top: 264px; }
 
 /* ---- 右側クイックパネル ---- */
 #quick-box {
@@ -294,8 +294,8 @@ body.in-battle #quick-box { top: 214px; }
   #battle-hud { top: auto; bottom: 154px; width: calc(100vw - 20px); }
   #perf-panel { top: 52px; left: 8px; width: 220px; padding: 6px 8px; }
   #quick-box { top: 52px; right: 8px; width: 160px; padding: 6px; }
-  #minimap { top: 52px; right: 8px; width: 110px; height: 110px; }
-  body.in-battle #quick-box { top: 170px; }
+  #minimap { top: 52px; right: 8px; width: 140px; height: 140px; }
+  body.in-battle #quick-box { top: 200px; }
   #controls-hint { display: none; }
   #action-btns kbd { display: none; }
   #touch-controls { bottom: 10px; left: 10px; right: 10px; }

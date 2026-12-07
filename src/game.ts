@@ -4602,20 +4602,26 @@ function drawMinimap(dpr: number) {
     ctx.arc(qx, qy, r * dpr, 0, Math.PI * 2);
     ctx.fill();
   };
-  for (const zn of zones) {
-    const c = zoneColor(zn);
-    ctx.globalAlpha = zn.type === 'boost' ? 0.9 : 0.55;
-    dot(zn.x, zn.z, Math.max(1.2, zn.r * k / dpr), `rgb(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)})`);
-  }
-  ctx.globalAlpha = 1;
+  // 罠や床（減速・氷・加速板）は描かない。敵・コイン・アイテムだけ
+  const ring = (x: number, z: number, r: number, fill: string) => {
+    dot(x, z, r + 1, 'rgba(0,0,0,0.75)');
+    dot(x, z, r, fill);
+  };
   for (const inst of instances) {
-    if ((inst as any).isDecor || inst.isPlayer || inst.isStar || (inst as any).isSatellite) continue;
+    if ((inst as any).isDecor || inst.isPlayer || inst.death || (inst as any).isSatellite) continue;
+    if (inst.isStar) {
+      if ((inst as any).coin !== undefined) dot(inst.x, inst.z, (inst as any).coin >= 5 ? 2.8 : 2.1, '#ffd84a');
+      continue;
+    }
+    if (inst.isEnemy && !inst.isBoss && inst.aiType !== 'elite') dot(inst.x, inst.z, 2.3, 'rgba(255,110,130,0.9)');
+  }
+  // 大事なもの（ボス・エリート・宝箱・アイテム）は上に重ねて大きめに
+  for (const inst of instances) {
     const item = (inst as any).item as ItemKind | undefined;
-    if (inst.isBoss) dot(inst.x, inst.z, 4.5, '#ff3b4e');
-    else if (inst.aiType === 'elite') dot(inst.x, inst.z, 3.2, '#ffd166');
-    else if ((inst as any).isTreasure) dot(inst.x, inst.z, 3, '#ffb547');
-    else if (item) dot(inst.x, inst.z, 2.6, item === 'heal' ? '#ff758f' : '#5ce1ff');
-    else if (inst.isEnemy) dot(inst.x, inst.z, 1.6, 'rgba(255,110,130,0.9)');
+    if (inst.isBoss) ring(inst.x, inst.z, 4.5, '#ff3b4e');
+    else if (inst.aiType === 'elite') ring(inst.x, inst.z, 3.4, '#ffd166');
+    else if ((inst as any).isTreasure) ring(inst.x, inst.z, 3.4, '#ffb547');
+    else if (item) ring(inst.x, inst.z, 3, item === 'heal' ? '#ff758f' : item === 'star' ? '#fff27a' : '#5ce1ff');
   }
   if (game.portal) {
     const pc = PORTAL_INFO[game.portal.type].col;
