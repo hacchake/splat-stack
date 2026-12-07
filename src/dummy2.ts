@@ -261,6 +261,14 @@ export interface CarParts {
   dish?: number;    // 0〜2：スキャン強化 → アンテナがパラボラアンテナに
   laser?: boolean;  // 輪切りレーザー → ボンネットのレーザー砲
   neon?: boolean;   // ネオン轍 → 車体下のネオン
+  magnet?: boolean; // マグネット → 屋根の U字磁石
+  armor?: number;   // 0〜2：シールド増設 → 横の装甲板（2で屋根にも）
+  regen?: boolean;  // 自己修復 → 後ろの緑のナノ修復タンク
+  luck?: boolean;   // 幸運 → 金のライン・金のホイール
+  slicer?: boolean; // ホーミング・スライス → 後ろ横の回転ノコ
+  quake?: boolean;  // 余震プレス → 太いマフラー
+  stripes?: number; // 0〜2：合計レベル → 白（2で金）のレースライン
+  paint?: Col;      // 進化スキル → 特別塗装
 }
 
 /** 車：ボディ・窓・タイヤ・ライト・細いアンテナ（parts で強化パーツを足す） */
@@ -271,8 +279,11 @@ export function makeCar(parts: CarParts = {}): SplatData {
   const L = [0, 0.09, 0.17][liftT]; // 車体の持ち上げ量
   const wR = [0.14, 0.18, 0.22][liftT]; // タイヤの半径
   const wW = [0.1, 0.13, 0.16][liftT]; // タイヤの幅
-  const blue: Col = [0.18, 0.42, 0.85];
+  const blue: Col = parts.paint ?? [0.18, 0.42, 0.85];
   const steel: Col = [0.42, 0.44, 0.48];
+  const stripeCol: Col | null = parts.stripes ? (parts.stripes >= 2 ? [1, 0.82, 0.25] : [0.96, 0.96, 0.98]) : null;
+  /** 上面のレースライン（車体の真ん中を前後に走る2本線） */
+  const stripe = (p: V, n: V): Col | null => (stripeCol && n[1] > 0.5 && Math.abs(Math.abs(p[2]) - 0.08) < 0.03 ? stripeCol : null);
   const body: ColorFn = (p, n) => {
     const y = p[1] - L;
     if (n[0] > 0.5) { // 前
@@ -280,13 +291,15 @@ export function makeCar(parts: CarParts = {}): SplatData {
       if (Math.abs(p[2]) < 0.12 && y < 0.32 && y > 0.18) return (Math.floor(y * 60) % 2) ? [0.15, 0.15, 0.17] : [0.3, 0.3, 0.32];
     }
     if (n[0] < -0.5 && Math.abs(Math.abs(p[2]) - 0.24) < 0.06 && Math.abs(y - 0.34) < 0.03) return [0.9, 0.12, 0.1];
-    if (Math.abs(y - 0.27) < 0.008) return parts.neon ? [1, 0.3, 0.85] : [0.12, 0.3, 0.65]; // 横の線
+    const st = stripe(p, n); if (st) return st;
+    if (Math.abs(y - 0.27) < (parts.luck ? 0.02 : 0.008)) return parts.luck ? [1, 0.8, 0.2] : parts.neon ? [1, 0.3, 0.85] : [0.12, 0.3, 0.65]; // 横の線
+    if (parts.luck && parts.neon && Math.abs(y - 0.21) < 0.01) return [1, 0.3, 0.85];
     if (y < 0.15) return [0.2, 0.2, 0.22]; // バンパー
     return blue;
   };
   box(b, r, [-0.7, 0.1 + L, -0.33], [0.7, 0.42 + L, 0.33], body);
   const cabin: ColorFn = (p, n) => {
-    if (n[1] > 0.5) return blue;
+    if (n[1] > 0.5) return stripe(p, n) ?? blue;
     const y = p[1] - L;
     const glass: Col = [0.25, 0.32, 0.42];
     if (y > 0.45 && y < 0.65) {
@@ -299,7 +312,7 @@ export function makeCar(parts: CarParts = {}): SplatData {
   // タイヤ（リフトアップで大径・幅広に）
   for (const x of [-0.45, 0.45]) for (const zs of [-1, 1]) {
     const tire: ColorFn = (_p, n, s) => {
-      if (Math.abs(n[2]) > 0.5) return s < 0.5 ? (s < 0.15 ? [0.5, 0.5, 0.52] : liftT ? [0.95, 0.75, 0.2] : [0.75, 0.76, 0.78]) : [0.1, 0.1, 0.11];
+      if (Math.abs(n[2]) > 0.5) return s < 0.5 ? (s < 0.15 ? [0.5, 0.5, 0.52] : liftT || parts.luck ? [0.95, 0.75, 0.2] : [0.75, 0.76, 0.78]) : [0.1, 0.1, 0.11];
       return [0.09, 0.09, 0.1];
     };
     const z0 = zs * (0.28 - (wW - 0.1) * 0.5);
@@ -342,8 +355,8 @@ export function makeCar(parts: CarParts = {}): SplatData {
   if (bumperT) {
     const bar: ColorFn = (p) => (Math.floor((p[2] + 1) * 9) % 2 ? [0.95, 0.55, 0.12] : [0.15, 0.15, 0.17]);
     const yb = 0.06 + L * 0.6;
-    box(b, r, [0.7, yb, -0.37], [0.84, yb + 0.16, 0.37], bar, true);
-    box(b, r, [-0.82, yb, -0.35], [-0.7, yb + 0.12, 0.35], () => [0.22, 0.22, 0.25], true);
+    box(b, r, [0.7, yb, -0.4], [0.9, yb + 0.2, 0.4], bar, true);
+    box(b, r, [-0.86, yb, -0.37], [-0.7, yb + 0.15, 0.37], bar, true);
     if (bumperT >= 2) {
       // ブルバー：太いパイプの枠
       const c: Col = [0.75, 0.77, 0.8];
@@ -366,6 +379,38 @@ export function makeCar(parts: CarParts = {}): SplatData {
     cylinder(b, r, [0.35, 0.47 + L, 0], [1, 0, 0], 0.05, 0.35, () => [0.25, 0.25, 0.28], { capTop: true });
     box(b, r, [0.3, 0.42 + L, -0.07], [0.45, 0.5 + L, 0.07], () => [0.3, 0.3, 0.33]);
     ellipsoid(b, r, [0.71, 0.47 + L, 0], [0.025, 0.04, 0.04], () => [1, 0.2, 0.25]);
+  }
+  // マグネット：屋根の U字磁石（赤・先は銀）
+  if (parts.magnet) {
+    const red: Col = [0.9, 0.15, 0.15], tip: Col = [0.85, 0.87, 0.9];
+    for (const zs of [-1, 1]) {
+      box(b, r, [-0.1, 0.68 + L, zs * 0.17 - 0.04], [0.0, 0.8 + L, zs * 0.17 + 0.04], () => tip, false, DENSITY * 1.5);
+      box(b, r, [-0.1, 0.8 + L, zs * 0.17 - 0.04], [0.0, 0.98 + L, zs * 0.17 + 0.04], () => red, false, DENSITY * 1.5);
+    }
+    box(b, r, [-0.1, 0.98 + L, -0.21], [0.0, 1.05 + L, 0.21], () => red, false, DENSITY * 1.5);
+  }
+  // 装甲板（シールド増設）：ドアの外にリベット付きの鉄板
+  if (parts.armor) {
+    const plate: ColorFn = (p) => (Math.abs((p[0] * 10) % 1) < 0.08 || Math.abs((p[1] * 12) % 1) < 0.06 ? [0.3, 0.31, 0.34] : [0.55, 0.57, 0.62]);
+    for (const zs of [-1, 1]) box(b, r, [-0.55, 0.14 + L, zs > 0 ? 0.33 : -0.38], [0.55, 0.4 + L, zs > 0 ? 0.38 : -0.33], plate, true);
+    if ((parts.armor ?? 0) >= 2) box(b, r, [0.32, 0.42 + L, -0.3], [0.68, 0.46 + L, 0.3], plate);
+  }
+  // ナノ修復タンク（自己修復）：後ろの緑に光るタンク
+  if (parts.regen) {
+    cylinder(b, r, [-0.62, 0.42 + L, -0.22], [0, 1, 0], 0.07, 0.2, (_p, _n, _a, t) => (t > 0.85 || t < 0.12 ? [0.6, 0.62, 0.66] : [0.3, 1, 0.45]), { capTop: true });
+  }
+  // 回転ノコ（ホーミング・スライス）：後ろ横の銀の円盤
+  if (parts.slicer) {
+    for (const zs of [-1, 1]) {
+      cylinder(b, r, [-0.5, 0.3 + L, zs * 0.4], [0, 0, zs], 0.15, 0.02, (_p, _n, a) => (Math.floor(a * 16 / Math.PI) % 2 ? [0.9, 0.92, 0.95] : [0.55, 0.58, 0.62]), { capTop: true });
+    }
+  }
+  // 太いマフラー（余震プレス）
+  if (parts.quake) {
+    for (const zs of [-1, 1]) {
+      cylinder(b, r, [-0.7, 0.2 + L, zs * 0.2], [-1, 0.15, 0], 0.06, 0.18, () => [0.3, 0.3, 0.33], { capTop: true });
+      ellipsoid(b, r, [-0.88, 0.23 + L, zs * 0.2], [0.01, 0.045, 0.045], () => [1, 0.5, 0.1]);
+    }
   }
   // ネオン轍：車体の下で光る帯
   if (parts.neon) {

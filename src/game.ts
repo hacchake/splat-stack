@@ -605,6 +605,7 @@ function spawnPlayer(x = 0, z = 4.2) {
   p.isPlayer = true;
   p.ringColor = [0.36, 0.9, 1.0, 0.55];
   game.player = p;
+  lastCarParts = {};
   game.vx = 0; game.vy = 0; game.vz = 0;
   game.slamming = false;
   game.driftCharge = 0;
@@ -2031,6 +2032,8 @@ function selectUpgrade(idx: number) {
 /** 取得スキルから自機（車）の強化パーツを決める */
 function carPartsFromSkills() {
   const scan = lv('autopulse') + lv('nova') + lv('chain');
+  let total = 0;
+  for (const k of Object.keys(game.skills)) total += game.skills[k];
   return {
     bumper: lv('ram') >= 3 ? 2 : lv('ram') >= 1 ? 1 : 0,
     lift: lv('slam') >= 3 ? 2 : lv('slam') >= 1 ? 1 : 0,
@@ -2038,23 +2041,47 @@ function carPartsFromSkills() {
     dish: scan >= 4 ? 2 : scan >= 1 ? 1 : 0,
     laser: lv('beam') >= 1,
     neon: lv('trail') >= 1,
+    magnet: lv('magnet') >= 1,
+    armor: lv('armor') >= 2 ? 2 : lv('armor') >= 1 ? 1 : 0,
+    regen: lv('regen') >= 1,
+    luck: lv('luck') >= 1,
+    slicer: lv('slicer') >= 1,
+    quake: lv('quake') >= 1,
+    stripes: total >= 12 ? 2 : total >= 5 ? 1 : 0,
+    paint: lv('railgun') ? [0.85, 0.16, 0.16] as [number, number, number]
+      : lv('fortress') ? [0.38, 0.4, 0.45] as [number, number, number]
+      : lv('storm') ? [0.1, 0.66, 0.7] as [number, number, number]
+      : lv('singularity') ? [0.42, 0.18, 0.7] as [number, number, number] : undefined,
   };
 }
+/** 改造パーツの名前（差し替えたときに何が付いたか見せる） */
+const CAR_PART_NAMES: Record<string, string> = {
+  bumper: 'バンパー', lift: 'リフトアップ', spikes: 'スパイク', dish: 'パラボラアンテナ', laser: 'レーザー砲', neon: 'ネオン',
+  magnet: 'U字マグネット', armor: '装甲板', regen: 'ナノ修復タンク', luck: '金のライン', slicer: '回転ノコ', quake: 'マフラー',
+  stripes: 'レースライン', paint: '特別塗装',
+};
+let lastCarParts: Record<string, unknown> = {};
 const carBaking = new Set<string>();
+const carPartsFromSkillsEmpty = { bumper: 0, lift: 0, spikes: false, dish: 0, laser: false, neon: false, magnet: false, armor: 0, regen: false, luck: false, slicer: false, quake: false, stripes: 0, paint: undefined };
 /** スキルを取ったら自機の見た目を強化する（必要な形を裏で焼き込んで差し替える） */
 function refreshPlayerLook() {
   const p = game.player;
   if (!p || game.mode !== 'battle' || game.playerKind !== 'car' || p.kind !== 'car') return;
   const parts = carPartsFromSkills();
-  const key = `b${parts.bumper}l${parts.lift}d${parts.dish}${parts.spikes ? 's' : ''}${parts.laser ? 'g' : ''}${parts.neon ? 'n' : ''}`;
-  const id = key === 'b0l0d0' ? 'car' : 'car_' + key;
+  const key = JSON.stringify(parts);
+  const id = key === JSON.stringify(carPartsFromSkillsEmpty) ? 'car' : 'car_' + key;
   const swap = () => {
     if (game.player !== p || !assets[id] || p.asset === assets[id]) return;
     p.asset = assets[id];
     if (id !== 'car') {
-      addPopup(p.x, 1.9, p.z, '🔧 車体強化！', '#facc15', 1.0);
-      spawnParticles(p.x, 0.3, p.z, 22, [1, 0.85, 0.3], 3.2);
+      // 新しく付いた・強くなったパーツの名前を出す
+      const now = parts as Record<string, unknown>;
+      const added = Object.keys(now).filter((k) => now[k] && JSON.stringify(now[k]) !== JSON.stringify(lastCarParts[k])).map((k) => CAR_PART_NAMES[k] ?? k);
+      addPopup(p.x, 1.9, p.z, added.length ? `🔧 ${added.join('・')} 装着！` : '🔧 車体強化！', '#facc15', 1.05);
+      spawnParticles(p.x, 0.3, p.z, 26, [1, 0.85, 0.3], 3.4);
+      p.squash = 1.35;
     }
+    lastCarParts = { ...(parts as Record<string, unknown>) };
   };
   if (assets[id]) { swap(); return; }
   if (carBaking.has(id)) return;
