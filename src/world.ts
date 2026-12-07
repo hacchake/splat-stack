@@ -93,7 +93,7 @@ export interface WorldInstance {
   maxHp?: number;
   vx?: number;
   vz?: number;
-  aiType?: 'chaser' | 'charger' | 'hopper' | 'boss';
+  aiType?: 'chaser' | 'charger' | 'hopper' | 'boss' | 'shooter' | 'splitter';
   aiTimer?: number;
 }
 
@@ -558,6 +558,10 @@ export class WorldRenderer {
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   }
 
+  /** 分割表示時：複数パネルをまとめて1回のGPU計測にする */
+  beginFrameTiming() { this.gpuTimer.begin('world'); }
+  endFrameTiming() { this.gpuTimer.end(); this.gpuTimer.poll(); }
+
   /** 箱庭全体の1フレーム描画（デモ用のメモリ・GPU計測結果も返す） */
   render(params: {
     width: number;
@@ -570,13 +574,22 @@ export class WorldRenderer {
     outline: boolean;
     themeBg: [number, number, number];
     islandPalette: { grass1: [number, number, number]; grass2: [number, number, number]; road: [number, number, number]; cliff: [number, number, number] };
+    /** 分割比較表示用：画面左端からの描画位置（px）。省略時は 0 */
+    viewportX?: number;
+    /** 分割比較表示用：全オブジェクトを強制的にこの方式で描く */
+    styleOverride?: StackStyle;
+    /** false のときGPU計測を呼び出し側（beginFrameTiming/endFrameTiming）に任せる */
+    manageTiming?: boolean;
   }): WorldRenderStats {
     const gl = this.gl;
     const { width: W, height: H, cam } = params;
+    const vx = params.viewportX ?? 0;
+    const manageTiming = params.manageTiming !== false;
 
-    this.gpuTimer.begin('world');
-    gl.viewport(0, 0, W, H);
-    gl.disable(gl.SCISSOR_TEST);
+    if (manageTiming) this.gpuTimer.begin('world');
+    gl.viewport(vx, 0, W, H);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(vx, 0, W, H);
     gl.disable(gl.DEPTH_TEST);
     gl.clearColor(params.themeBg[0], params.themeBg[1], params.themeBg[2], 1);
     gl.clearStencil(0);
@@ -616,6 +629,14 @@ export class WorldRenderer {
     const seenAssets = new Set<WorldAsset>();
 
     for (const inst of sorted) {
+      const savedMorph = inst.morph;
+      const savedStyle = inst.targetStyle;
+      if (params.styleOverride === 'raw3dgs') {
+        inst.morph = 0;
+      } else if (params.styleOverride) {
+        inst.morph = 1;
+        inst.targetStyle = params.styleOverride;
+      }
       const res = this.drawInstance(W, H, cam, inst, params.explodeMul, params.outline);
       activeGaussians += res.drawnGaussians;
       activeQuads += res.drawnQuads;
@@ -641,13 +662,18 @@ export class WorldRenderer {
       } else {
         count3dgs++;
       }
+      inst.morph = savedMorph;
+      inst.targetStyle = savedStyle;
     }
 
     // 5) ドット煙・キラキラ粒子
     if (params.particles.length > 0) this.drawParticles(W, H, cam, params.particles);
 
-    this.gpuTimer.end();
-    this.gpuTimer.poll();
+    gl.disable(gl.SCISSOR_TEST);
+    if (manageTiming) {
+      this.gpuTimer.end();
+      this.gpuTimer.poll();
+    }
 
     let allocatedGpuBytes = 0;
     for (const a of seenAssets) allocatedGpuBytes += a.gstackGpuBytes + a.pixelGpuBytes;
