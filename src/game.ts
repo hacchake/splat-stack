@@ -1,7 +1,7 @@
 // Splat Stack World — VRAM防衛バトル ＆ リアルタイム性能比較 ＆ 2.5D箱庭ジオラマデモ
 import './game.css';
 import {
-  ISLAND_RADIUS, WorldRenderer, loadBuiltinWorldAssets,
+  ISLAND_RADIUS, WorldRenderer, loadBuiltinWorldAssets, buildCarVariant,
   type ScanWave, type WorldAsset, type WorldCamera, type WorldInstance, type WorldParticle, type WorldRenderStats,
 } from './world';
 import type { PaletteMode } from './postprocess';
@@ -607,7 +607,8 @@ function syncSatellites() {
   satellites.length = 0;
   if (game.mode !== 'battle') return;
   for (let i = 0; i < game.satelliteCount; i++) {
-    const s = makeInstance('star', 0, 0, 0, 1, 0.72);
+    const satKind = lv('satshot') > 0 && assets.sat_gun ? 'sat_gun' : assets.sat ? 'sat' : 'star';
+    const s = makeInstance(satKind, 0, 0, 0, 1, satKind === 'star' ? 0.72 : 0.78);
     (s as any).isSatellite = true;
     s.ringColor = [0.36, 0.92, 1.0, 0.45];
     satellites.push(s);
@@ -1656,6 +1657,7 @@ const SKILLS: SkillDef[] = [
   {
     id: 'satshot', branch: 'support', icon: '🛰️', title: '衛星砲', max: 3, req: [['sat', 2]],
     desc: (l) => `衛星がホーミング・スライス弾を撃つ（間隔 ${(2.0 - 0.35 * l).toFixed(2)}秒）`,
+    apply: () => { if (lv('satshot') === 1) syncSatellites(); }, // 衛星を砲台つきの見た目に
   },
   // ---- 🌟 進化（2つのスキルを育てると出現） ----
   {
@@ -1827,7 +1829,48 @@ function selectUpgrade(idx: number) {
 }
 
 /** HUD下段：取得済みスキルのアイコン＆レベル */
+/** 取得スキルから自機（車）の強化パーツを決める */
+function carPartsFromSkills() {
+  const scan = lv('autopulse') + lv('nova') + lv('chain');
+  return {
+    bumper: lv('ram') >= 3 ? 2 : lv('ram') >= 1 ? 1 : 0,
+    lift: lv('slam') >= 3 ? 2 : lv('slam') >= 1 ? 1 : 0,
+    spikes: lv('spikes') >= 1,
+    dish: scan >= 4 ? 2 : scan >= 1 ? 1 : 0,
+    laser: lv('beam') >= 1,
+    neon: lv('trail') >= 1,
+  };
+}
+const carBaking = new Set<string>();
+/** スキルを取ったら自機の見た目を強化する（必要な形を裏で焼き込んで差し替える） */
+function refreshPlayerLook() {
+  const p = game.player;
+  if (!p || game.mode !== 'battle' || game.playerKind !== 'car' || p.kind !== 'car') return;
+  const parts = carPartsFromSkills();
+  const key = `b${parts.bumper}l${parts.lift}d${parts.dish}${parts.spikes ? 's' : ''}${parts.laser ? 'g' : ''}${parts.neon ? 'n' : ''}`;
+  const id = key === 'b0l0d0' ? 'car' : 'car_' + key;
+  const swap = () => {
+    if (game.player !== p || !assets[id] || p.asset === assets[id]) return;
+    p.asset = assets[id];
+    if (id !== 'car') {
+      addPopup(p.x, 1.9, p.z, '🔧 車体強化！', '#facc15', 1.0);
+      spawnParticles(p.x, 0.3, p.z, 22, [1, 0.85, 0.3], 3.2);
+    }
+  };
+  if (assets[id]) { swap(); return; }
+  if (carBaking.has(id)) return;
+  carBaking.add(id);
+  buildCarVariant(world, id, parts, game.theme).then((a) => {
+    assets[id] = a;
+    carBaking.delete(id);
+    // 焼いている間にさらにスキルを取っていたら、最新の形だけ使う
+    if (JSON.stringify(carPartsFromSkills()) === JSON.stringify(parts)) swap();
+    else refreshPlayerLook();
+  }).catch((e) => { carBaking.delete(id); console.warn('車の強化パーツの焼き込みに失敗', e); });
+}
+
 function updateSkillBar() {
+  refreshPlayerLook();
   const bar = $('b-skills');
   bar.innerHTML = '';
   for (const s of SKILLS) {
@@ -3257,8 +3300,8 @@ function stepWorld(dt: number) {
         const a = game.satAngle + (idx / satellites.length) * Math.PI * 2;
         sat.x = p.x + Math.cos(a) * satR;
         sat.z = p.z + Math.sin(a) * satR;
-        sat.y = 0.25;
-        sat.heading += dt * 5.0;
+        sat.y = sat.kind === 'star' ? 0.25 : 0.75 + Math.sin(game.satAngle * 0.7 + idx * 2) * 0.12;
+        sat.heading = sat.kind === 'star' ? sat.heading + dt * 5.0 : -a; // 衛星は進む向きにパネルを広げて周回
         for (let j = instances.length - 1; j >= 0; j--) {
           const e = instances[j];
           if (!e.isEnemy || (e.hitFlash ?? 0) > 0.35) continue;
@@ -4996,6 +5039,6 @@ function drawExtraOverlay(W: number, H: number, dpr: number, stats: WorldRenderS
 // 開発サーバー（npm run dev）のときだけ、動作確認用に内部状態を触れるようにする（本番ビルドには入らない）
 if (import.meta.env.DEV) {
   Object.assign(window as unknown as Record<string, unknown>, {
-    __dbg: { game, meta, instances, zones, clearWave, enterPortal, beginWave, openMetaModal, hurtPlayer, endBattle, killEnemy, setPlayMode, startBench, startDemo },
+    __dbg: { game, meta, instances, zones, clearWave, enterPortal, beginWave, openMetaModal, hurtPlayer, endBattle, killEnemy, setPlayMode, startBench, startDemo, updateSkillBar, syncSatellites, assets, setZoom: (z: number) => { zoomMul = z; } },
   });
 }

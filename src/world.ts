@@ -6,7 +6,7 @@ import { finish, type Finished, type PaletteMode } from './postprocess';
 import { GpuTimer } from './gputimer';
 import { Builder, OFFSET, TILT, quatAxisAngle, quatMul, quatRotate, rng, type Q } from './dummy';
 import { makeCube, makeTree } from './dummy';
-import { makeCar, makeHouse, makeMushroom, makeChest, makeCactus } from './dummy2';
+import { makeCar, makeHouse, makeMushroom, makeChest, makeCactus, makeSatellite, type CarParts } from './dummy2';
 import { I3, type M3, type V3 } from './math';
 import {
   makeSlime, makeBat, makeGolem, makeUrchin, makeEyeball, makeBomb, makeGhost, makeCrystal, makeSprout,
@@ -1158,13 +1158,34 @@ function makeStarSplat(): SplatData {
   return b.build([1, 0, 0, 0], [0, 0, 0]);
 }
 
+const CAR_WIDTH = 1.55;
+const carData = (parts: CarParts = {}) => stripAndUntilt(makeCar(parts), tiltOf(0.2, 0.22), 5880 + 3150, -Math.PI / 2);
+/** 水平方向の大きさ（buildAsset と同じ測り方）。強化パーツで車が大きくなっても縮んで見えないように使う */
+function spanXZ(d: SplatData, c: number[]): number {
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (let i = 0; i < d.count; i++) {
+    const x = d.positions[i * 3] - c[0], z = d.positions[i * 3 + 2] - c[2];
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (z < z0) z0 = z; if (z > z1) z1 = z;
+  }
+  return Math.max(x1 - x0, z1 - z0);
+}
+let baseCarSpan = 0;
+/** スキルで強化された自機（車）を焼き込む */
+export async function buildCarVariant(world: WorldRenderer, id: string, parts: CarParts, palette: PaletteMode): Promise<WorldAsset> {
+  if (!baseCarSpan) { const b = carData(); baseCarSpan = spanXZ(b, computeStats(b).center); }
+  const d = carData(parts);
+  const c = computeStats(d).center;
+  const width = CAR_WIDTH * spanXZ(d, c) / baseCarSpan;
+  return world.buildAsset(id, '強化車', d, I3(), c as V3, null, { slices: 30, resolution: 60, targetWidth: width, palette });
+}
+
 export async function loadBuiltinWorldAssets(
   world: WorldRenderer,
   palette: PaletteMode,
   onProgress: (label: string, p: number) => void,
 ): Promise<Record<string, WorldAsset>> {
   const specs: { id: string; label: string; make: () => SplatData; slices: number; res: number; width: number }[] = [
-    { id: 'car', label: '車', make: () => stripAndUntilt(makeCar(), tiltOf(0.2, 0.22), 5880 + 3150, -Math.PI / 2), slices: 26, res: 56, width: 1.55 },
+    { id: 'car', label: '車', make: () => carData(), slices: 26, res: 56, width: CAR_WIDTH },
     { id: 'house', label: '家', make: () => stripAndUntilt(makeHouse(), tiltOf(0.28, -0.18), 6750 + 3150), slices: 36, res: 64, width: 2.5 },
     { id: 'tree', label: '木', make: () => stripAndUntilt(makeTree(), TILT, 6000 + 3150), slices: 36, res: 56, width: 2.2 },
     { id: 'mushroom', label: 'キノコ', make: () => stripAndUntilt(makeMushroom(), tiltOf(-0.25, 0.3), 4320 + 3150), slices: 28, res: 48, width: 1.45 },
@@ -1172,6 +1193,8 @@ export async function loadBuiltinWorldAssets(
     { id: 'cactus', label: 'サボテン', make: () => stripAndUntilt(makeCactus(), tiltOf(0.32, 0.15), 3630 + 3150), slices: 30, res: 48, width: 1.25 },
     { id: 'cube', label: '立方体', make: () => stripAndUntilt(makeCube(), TILT, 7000 + 3150), slices: 24, res: 40, width: 1.1 },
     { id: 'star', label: 'スター', make: makeStarSplat, slices: 20, res: 36, width: 0.85 },
+    { id: 'sat', label: '衛星', make: () => makeSatellite(false), slices: 18, res: 40, width: 1.15 },
+    { id: 'sat_gun', label: '衛星砲', make: () => makeSatellite(true), slices: 18, res: 40, width: 1.2 },
     // ---- 敵モンスター専用（地上オブジェクト・自機とは別の見た目） ----
     { id: 'm_slime', label: 'スライム', make: () => makeSlime(), slices: 20, res: 40, width: 1.15 },
     { id: 'm_slime_blue', label: '青スライム', make: () => makeSlime([0.3, 0.6, 1, 0.92], 21), slices: 20, res: 40, width: 1.15 },
