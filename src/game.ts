@@ -340,7 +340,7 @@ const BOSS_NAMES: Record<string, string> = {
 const game = {
   mode: 'battle' as PlayMode,
   theme: 'auto' as PaletteMode,
-  targetStyle: 'stack' as 'gstack' | 'stack',
+  targetStyle: 'gstack' as 'gstack' | 'stack',
   explodeMul: 1.0,
   outline: true,
   selectedProp: 'house',
@@ -352,7 +352,7 @@ const game = {
   pausedForModal: false,
   viewMode: 'single' as ViewMode,
   /** 1画面のときの表示方式（既定はスプライトスタック） */
-  singleStyle: 'stack' as RenderStyle,
+  singleStyle: 'gstack' as RenderStyle,
   /** 2画面のとき、③スプライトスタックと並べる方式 */
   compareStyle: 'gstack' as 'gstack' | 'raw3dgs',
 
