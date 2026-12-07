@@ -489,6 +489,66 @@ function dropStar(x: number, z: number) {
   st.squash = 1.35;
 }
 
+// ---------------- 回復・全回収アイテム ----------------
+type ItemKind = 'heal' | 'magnet';
+const ITEM_INFO: Record<ItemKind, { kind: string; scale: number; ring: [number, number, number, number]; icon: string }> = {
+  heal: { kind: 'mushroom', scale: 0.62, ring: [1.0, 0.36, 0.55, 0.95], icon: '❤️' },
+  magnet: { kind: 'cube', scale: 0.5, ring: [0.36, 0.9, 1.0, 0.95], icon: '🧲' },
+};
+
+function dropItem(item: ItemKind, x: number, z: number) {
+  const info = ITEM_INFO[item];
+  if (!assets[info.kind]) return;
+  const it = makeInstance(info.kind, x, z, Math.random() * 6.28, 1, info.scale);
+  (it as any).item = item;
+  it.ringColor = info.ring;
+  it.squash = 1.5;
+  it.velSquash = 6;
+}
+
+/** 低確率でアイテムを落とす（mul：確率の倍率。体力が減っているほど回復が出やすい） */
+function rollItemDrop(x: number, z: number, mul: number) {
+  if (game.mode !== 'battle') return;
+  let heals = 0, magnets = 0;
+  for (const o of instances) {
+    const it = (o as any).item as ItemKind | undefined;
+    if (it === 'heal') heals++;
+    else if (it === 'magnet') magnets++;
+  }
+  const luck = 1 + 0.25 * lv('luck');
+  const lowHp = game.hp <= Math.ceil(game.maxHp / 2) ? 2.2 : 1;
+  if (heals < 2 && Math.random() < 0.012 * mul * luck * lowHp) dropItem('heal', x, z);
+  else if (magnets < 2 && Math.random() < 0.006 * mul * luck) dropItem('magnet', x, z);
+}
+
+function pickupItem(item: ItemKind, o: WorldInstance) {
+  const p = game.player;
+  if (!p) return;
+  if (item === 'heal') {
+    if (game.hp < game.maxHp) {
+      const heal = Math.min(2, game.maxHp - game.hp);
+      game.hp += heal;
+      addPopup(p.x, 1.6, p.z, `❤️ +${heal} シールド回復！`, '#ff758f', 1.2);
+    } else {
+      game.score += 500;
+      addPopup(p.x, 1.6, p.z, '❤️ 満タン！ +500 pt', '#ff758f', 1.1);
+    }
+    sfx('levelup');
+    spawnParticles(o.x, 0.5, o.z, 18, [1.0, 0.4, 0.6], 2.6);
+  } else {
+    // 全回収：フィールド上のスター（経験値）をすべて自機へ吸い寄せる
+    let n = 0;
+    for (const s of instances) {
+      if (s.isStar) { (s as any).vacuum = true; n++; }
+    }
+    sfx('chest');
+    game.shakeAmp = Math.max(game.shakeAmp, 0.12);
+    spawnParticles(o.x, 0.5, o.z, 22, [0.36, 0.9, 1.0], 3.2);
+    triggerScanWave(p.x, p.z, true, viewR * 1.6, 0, 0, 22);
+    addPopup(p.x, 1.6, p.z, `🧲 スター全回収！（${n}個）`, '#5ce1ff', 1.25);
+  }
+}
+
 function triggerScanWave(
   x: number, z: number, toPixel = true, maxRadius = ISLAND_RADIUS * 2.1,
   damage = 0, knockback = 0, speed = 10.5, targetStyle?: 'gstack' | 'stack',
@@ -907,7 +967,8 @@ function explodeBomber(e: WorldInstance, hurtsPlayer: boolean) {
 function damageEnemy(
   e: WorldInstance, dmg: number, kx: number, kz: number, label?: string, isHeavy = false,
 ) {
-  if (!e.isEnemy || e.hp === undefined || e.maxHp === undefined || e.hp <= 0) return;
+  // ゲームオーバー後に残ったスキャン波で撃破数・スコアが増え続けないように
+  if (!e.isEnemy || e.hp === undefined || e.maxHp === undefined || e.hp <= 0 || (game.mode === 'battle' && game.battleOver)) return;
   e.hp = Math.max(0, e.hp - dmg);
   e.hitFlash = 1.0;
   e.wobbleAmp = Math.max(e.wobbleAmp, isHeavy ? 0.42 : 0.24);
@@ -1002,6 +1063,10 @@ function killEnemy(e: WorldInstance) {
     const r = gemCount > 1 ? 0.9 + Math.random() * 0.8 : 0.1;
     dropStar(e.x + Math.cos(a) * r, e.z + Math.sin(a) * r);
   }
+
+  // たまに回復・全回収アイテムを落とす（ボスは全回収を確定ドロップ）
+  if (e.isBoss) dropItem('magnet', e.x - 1.2, e.z);
+  else rollItemDrop(e.x, e.z, 1);
 
   // エリートは宝箱を落とす（拾うとスキルを無料で1つ獲得）
   if (e.aiType === 'elite' || (!e.isBoss && Math.random() < 0.004 * lv('luck'))) {
@@ -1363,6 +1428,34 @@ document.addEventListener('change', (e) => {
   if (t instanceof HTMLSelectElement || (t instanceof HTMLInputElement && t.type !== 'file')) t.blur();
 });
 
+/** e.code が空で届く環境（IME経由など）向けの予備：keyCode → 操作名 */
+const KEYCODE_MAP: Record<number, string> = {
+  87: 'w', 65: 'a', 83: 's', 68: 'd', 69: 'e', 86: 'v', 70: 'f',
+  38: 'arrowup', 40: 'arrowdown', 37: 'arrowleft', 39: 'arrowright', 16: 'shift', 32: 'space',
+};
+const keyName = (e: KeyboardEvent): string | undefined => KEY_MAP[e.code] ?? (e.code ? undefined : KEYCODE_MAP[e.keyCode]);
+
+// ---- 押しっぱなし見張り ----
+// 押し続けている「最後に押したキー」には自動リピートの keydown が届き続ける。
+// それが途切れたのに keyup が来ていなければ、keyup を取りこぼしたとみなして離したことにする。
+const keyLastSeen = new Map<string, number>();
+let lastPressedKey: string | null = null;
+let lastPressStart = 0;
+/** 実測したキーリピート開始までの遅延（未計測なら null） */
+let repeatDelay: number | null = null;
+function checkStuckKeys(now: number) {
+  if (repeatDelay === null || !lastPressedKey || !keys.has(lastPressedKey)) return;
+  const seen = keyLastSeen.get(lastPressedKey) ?? now;
+  const gotRepeat = seen > lastPressStart;
+  // リピート開始前はリピート遅延より長く、リピート中は間隔より十分長く途切れたら離したと判定
+  const limit = gotRepeat ? 350 : Math.max(900, repeatDelay * 1.6);
+  if (now - seen > limit) {
+    keys.delete(lastPressedKey);
+    if (lastPressedKey === 'shift') releaseDriftBurst();
+    lastPressedKey = null;
+  }
+}
+
 window.addEventListener('keydown', (e) => {
   if (!($('upgrade-modal').hidden)) {
     if (e.code === 'Digit1' || e.code === 'Numpad1') { selectUpgrade(0); return; }
@@ -1370,10 +1463,18 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'Digit3' || e.code === 'Numpad3') { selectUpgrade(2); return; }
   }
   if (isTypingTarget(e.target) && e.code !== 'Space') return;
-  const k = KEY_MAP[e.code];
+  const k = keyName(e);
   if (!k) return;
+  const now = performance.now();
   keys.add(k);
-  if (e.repeat) return; // 押しっぱなしの自動リピートでは単発アクションを出さない
+  keyLastSeen.set(k, now);
+  if (e.repeat) {
+    if (k === lastPressedKey && repeatDelay === null) repeatDelay = now - lastPressStart;
+    if (k !== lastPressedKey) { lastPressedKey = k; lastPressStart = now; }
+    return; // 押しっぱなしの自動リピートでは単発アクションを出さない
+  }
+  lastPressedKey = k;
+  lastPressStart = now;
   if (k === 'space' && !game.recording && !game.pausedForModal) {
     e.preventDefault();
     firePlayerScanWave();
@@ -1386,10 +1487,11 @@ window.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('keyup', (e) => {
-  const k = KEY_MAP[e.code];
+  const k = keyName(e);
   if (!k) return;
   if (k === 'shift') releaseDriftBurst();
   keys.delete(k);
+  if (k === lastPressedKey) lastPressedKey = null;
 });
 
 /** フォーカスが外れると keyup が届かないので、押下中の入力を全部離したことにする */
@@ -2685,6 +2787,17 @@ function stepWorld(dt: number) {
       const dx = p.x - o.x, dz = p.z - o.z;
       const dist = Math.hypot(dx, dz);
 
+      // 回復・全回収アイテム
+      const item = (o as any).item as ItemKind | undefined;
+      if (item) {
+        if (game.mode === 'battle' && dist > viewR * 2.5) { instances.splice(i, 1); continue; }
+        if (dist < 1.2 && game.mode === 'battle' && !game.battleOver) {
+          instances.splice(i, 1);
+          pickupItem(item, o);
+        }
+        continue;
+      }
+
       // 宝箱：拾うとスキルを1つ無料獲得
       if ((o as any).isTreasure) {
         o.heading += dt * 1.5;
@@ -2698,7 +2811,11 @@ function stepWorld(dt: number) {
 
       // 光るドット絵スター（EXP＆ゲージ回収マグネット）
       if (o.isStar) {
-        if (game.mode === 'battle' && dist > viewR * 2.2) { instances.splice(i, 1); continue; }
+        if ((o as any).vacuum) {
+          // 全回収中：距離に関係なく自機へ飛んでくる
+          const sp = Math.max(14, dist * 3.2) * dt;
+          if (dist > 1e-3) { o.x += (dx / dist) * Math.min(sp, dist); o.z += (dz / dist) * Math.min(sp, dist); }
+        } else if (game.mode === 'battle' && dist > viewR * 2.2) { instances.splice(i, 1); continue; }
         const magR = 2.8 * game.magnetMul;
         if (dist < magR && dist > 1e-3) {
           const pull = (1 - dist / magR) * 12.5 * dt;
@@ -2768,6 +2885,10 @@ function stepWorld(dt: number) {
   if (emitSmoke) game.smokeTimer = 0;
 
   for (const inst of instances) {
+    if ((inst as any).item) {
+      inst.heading += dt * 2.2;
+      inst.y = 0.25 + Math.sin(performance.now() * 0.004 + inst.id) * 0.12;
+    }
     if (inst.isStar) {
       inst.heading += dt * 3.0;
       inst.y = 0.18 + Math.sin(performance.now() * 0.005 + inst.id) * 0.09;
@@ -2834,7 +2955,7 @@ function stepWorld(dt: number) {
     }
     for (let j = instances.length - 1; j >= 0; j--) {
       const inst = instances[j];
-      if (!inst || inst.isPlayer || inst.isStar || (inst as any).isSatellite || w.hitIds.has(inst.id)) continue;
+      if (!inst || inst.isPlayer || inst.isStar || (inst as any).isSatellite || (inst as any).item || (inst as any).isTreasure || w.hitIds.has(inst.id)) continue;
       const dx = inst.x - w.x, dz = inst.z - w.z;
       const d = Math.hypot(dx, dz);
       if (d <= w.radius) {
@@ -2854,6 +2975,7 @@ function stepWorld(dt: number) {
               game.score += 30;
               game.nova = Math.min(100, game.nova + 2 * game.novaChargeMul);
               if (Math.random() < 0.3 + 0.08 * lv('luck')) dropStar(inst.x + 0.6, inst.z + 0.3);
+              rollItemDrop(inst.x - 0.6, inst.z + 0.3, 2.5);
             }
             if (styleChanged && inst.morph >= 0.95) inst.morph = 0.05;
             if (w.toPixel) addSliceBurst(inst, nextStyle);
@@ -3165,10 +3287,23 @@ function drawWorldFx(W: number, H: number, renderCam: WorldCamera, dpr: number) 
   if (game.mode === 'battle') {
     for (const inst of instances) {
       const isTreasure = (inst as any).isTreasure;
-      if (!inst.isBoss && inst.aiType !== 'elite' && !isTreasure) continue;
+      const item = (inst as any).item as ItemKind | undefined;
+      if (!inst.isBoss && inst.aiType !== 'elite' && !isTreasure && !item) continue;
       const [sx, sy] = world.project(inst.x, 0.5, inst.z, renderCam, W, H);
       const m = 24 * dpr;
-      if (sx > m && sx < W - m && sy > m && sy < H - m) continue;
+      if (sx > m && sx < W - m && sy > m && sy < H - m) {
+        // 画面内のアイテムは頭上にアイコンを出して見分けやすく
+        if (item) {
+          const [ix, iy] = world.project(inst.x, inst.asset.worldHeight * inst.scale + 0.55 + inst.y, inst.z, renderCam, W, H);
+          fxCtx.save();
+          fxCtx.font = `${Math.round(18 * dpr)}px sans-serif`;
+          fxCtx.textAlign = 'center';
+          fxCtx.globalAlpha = 0.75 + 0.25 * Math.sin(performance.now() * 0.008);
+          fxCtx.fillText(ITEM_INFO[item].icon, ix, iy);
+          fxCtx.restore();
+        }
+        continue;
+      }
       const cx = W / 2, cy = H / 2;
       const ang = Math.atan2(sy - cy, sx - cx);
       const k = Math.min((W / 2 - m) / Math.max(1e-3, Math.abs(Math.cos(ang))), (H / 2 - m) / Math.max(1e-3, Math.abs(Math.sin(ang))));
@@ -3176,7 +3311,7 @@ function drawWorldFx(W: number, H: number, renderCam: WorldCamera, dpr: number) 
       fxCtx.save();
       fxCtx.translate(ax, ay);
       fxCtx.rotate(ang);
-      fxCtx.fillStyle = inst.isBoss ? '#ff5c6c' : '#ffd166';
+      fxCtx.fillStyle = inst.isBoss ? '#ff5c6c' : item === 'heal' ? '#ff758f' : item === 'magnet' ? '#5ce1ff' : '#ffd166';
       fxCtx.strokeStyle = 'rgba(0,0,0,0.8)';
       fxCtx.lineWidth = 2 * dpr;
       fxCtx.beginPath();
@@ -3185,7 +3320,7 @@ function drawWorldFx(W: number, H: number, renderCam: WorldCamera, dpr: number) 
       fxCtx.rotate(-ang);
       fxCtx.font = `${Math.round(14 * dpr)}px sans-serif`;
       fxCtx.textAlign = 'center';
-      fxCtx.fillText(inst.isBoss ? '💀' : isTreasure ? '🎁' : '👑', -Math.cos(ang) * 20 * dpr, -Math.sin(ang) * 20 * dpr + 5 * dpr);
+      fxCtx.fillText(inst.isBoss ? '💀' : isTreasure ? '🎁' : item ? ITEM_INFO[item].icon : '👑', -Math.cos(ang) * 20 * dpr, -Math.sin(ang) * 20 * dpr + 5 * dpr);
       fxCtx.restore();
     }
   }
@@ -3493,6 +3628,7 @@ function loop() {
   if (game.recording) return;
 
   const now = performance.now();
+  checkStuckKeys(now);
   const dt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
 
