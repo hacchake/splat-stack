@@ -11,9 +11,9 @@
   <meta property="og:url" content="https://hacchake.github.io/splat-stack/game.html" />
   <meta name="twitter:card" content="summary" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Cpolygon points='32,48 54,37 32,26 10,37' fill='%236fd3ff' opacity='0.55'/%3E%3Cpolygon points='32,40 54,29 32,18 10,29' fill='%236fd3ff' opacity='0.85'/%3E%3Cpolygon points='32,32 54,21 32,10 10,21' fill='%23ffb547'/%3E%3C/svg%3E" />
-  <script type="module" crossorigin src="./assets/game-DtOjN8ES.js"></script>
+  <script type="module" crossorigin src="./assets/game-C7p4LZVY.js"></script>
   <link rel="modulepreload" crossorigin href="./assets/preload-helper-Cu7jdbeC.js">
-  <link rel="stylesheet" crossorigin href="./assets/game-Bu3sopH3.css">
+  <link rel="stylesheet" crossorigin href="./assets/game-DE2zb8sx.css">
 </head>
 <body>
   <div id="game-app">
@@ -119,6 +119,10 @@
       <button id="sb-all-gstack">🌀 ② ガウシアン・スタック（滑らか）</button>
       <button id="sb-all-3dgs">🌫️ ① 元の3DGS（重い）</button>
       <button id="sb-reset">🔄 リセット</button>
+      <span class="bar-sep"></span>
+      <button id="sb-load" title="160個に増やして ①→②→③ を4秒ずつ自動計測し、FPSとメモリを並べて表示します">🔥 負荷テスト</button>
+      <button id="sb-wipe" title="1画面の左を①元の3DGS、右を③スプライトスタックにして、境目をドラッグで動かせます">↔️ 境目ドラッグ比較</button>
+      <button id="sb-demo" title="方式の切り替えと比較を、字幕つきで自動再生します（展示・撮影向け）">🎬 デモ（自動）</button>
     </div>
 
     <!-- ジオラマ編集バー -->
@@ -169,6 +173,8 @@
         <input id="explode-range" type="range" min="1" max="3" step="0.05" value="1" />
       </div>
       <label class="chk"><input type="checkbox" id="chk-outline" checked /> 輪郭線くっきり</label>
+      <label class="chk" title="チップチューン風のBGM（ステージ・ボス・性能比較で曲が変わります）"><input type="checkbox" id="chk-bgm" checked /> 🎵 BGM <kbd>M</kbd></label>
+      <div id="bgm-title" class="bgm-title"></div>
       <label class="chk" title="ON：キーを押していない間はカーソルの方へ走る／OFF：移動はWASD・矢印、マウスはクリック操作だけ"><input type="checkbox" id="chk-mousefollow" /> 🖱️ カーソルを追って走る <kbd>F</kbd></label>
       <label class="upload-btn" title="自分の .ply / .splat / .spz / .vox / PNGシートを読み込んで自機や建物にします">
         📦 自分のスキャンを召喚
@@ -224,6 +230,7 @@
       <div class="card">
         <h2 id="res-title">💥 MEMORY OVERFLOW!</h2>
         <p id="res-detail"></p>
+        <div id="res-report" class="report-box"></div>
         <div id="res-rank" class="rank-box"></div>
         <div class="btns">
           <button id="res-retry" class="primary">⚔️ もう一度出撃する</button>
