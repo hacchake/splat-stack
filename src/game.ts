@@ -240,7 +240,8 @@ interface SliceBurst {
 interface Banner { text: string; sub: string; color: string; life: number; maxLife: number }
 
 type ViewMode = 'single' | 'split2' | 'split3';
-interface Pane { x: number; w: number; override?: 'raw3dgs' | 'gstack' | 'stack'; title: string; color: string }
+type RenderStyle = 'raw3dgs' | 'gstack' | 'stack';
+interface Pane { x: number; w: number; override?: RenderStyle; title: string; color: string }
 
 // ---------------- 初期化・ゲーム状態 ----------------
 const canvas = $<HTMLCanvasElement>('world-gl');
@@ -327,6 +328,10 @@ const game = {
   recCancel: false,
   pausedForModal: false,
   viewMode: 'single' as ViewMode,
+  /** 1画面のときの表示方式（既定はスプライトスタック） */
+  singleStyle: 'stack' as RenderStyle,
+  /** 2画面のとき、③スプライトスタックと並べる方式 */
+  compareStyle: 'gstack' as 'gstack' | 'raw3dgs',
 
   // プレイヤー車両の物理・アクション状態
   player: null as WorldInstance | null,
@@ -1340,17 +1345,38 @@ function gainExp(amount: number) {
 
 // ---------------- 入力管理（キーボード・仮想スティック・カメラドラッグ） ----------------
 const keys = new Set<string>();
+/**
+ * 物理キー位置（e.code）→ 操作名。e.key は日本語IMEがオンだと 'Process' になったり、
+ * Shift の有無で文字が変わったりして keydown と keyup が食い違い「押しっぱなし」が残るため使わない
+ */
+const KEY_MAP: Record<string, string> = {
+  KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', KeyE: 'e', KeyV: 'v',
+  ArrowUp: 'arrowup', ArrowDown: 'arrowdown', ArrowLeft: 'arrowleft', ArrowRight: 'arrowright',
+  ShiftLeft: 'shift', ShiftRight: 'shift', Space: 'space',
+};
+const MOVE_KEYS = ['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'];
+const isTypingTarget = (t: EventTarget | null) =>
+  (t instanceof HTMLInputElement && t.type === 'text') || t instanceof HTMLTextAreaElement;
+// プルダウンやスライダーを操作したあとフォーカスが残ると、矢印キー・WASD がそちらに取られるので外す
+document.addEventListener('change', (e) => {
+  const t = e.target;
+  if (t instanceof HTMLSelectElement || (t instanceof HTMLInputElement && t.type !== 'file')) t.blur();
+});
+
 window.addEventListener('keydown', (e) => {
   if (!($('upgrade-modal').hidden)) {
-    if (e.key === '1') { selectUpgrade(0); return; }
-    if (e.key === '2') { selectUpgrade(1); return; }
-    if (e.key === '3') { selectUpgrade(2); return; }
+    if (e.code === 'Digit1' || e.code === 'Numpad1') { selectUpgrade(0); return; }
+    if (e.code === 'Digit2' || e.code === 'Numpad2') { selectUpgrade(1); return; }
+    if (e.code === 'Digit3' || e.code === 'Numpad3') { selectUpgrade(2); return; }
   }
-  const k = e.key.toLowerCase();
+  if (isTypingTarget(e.target) && e.code !== 'Space') return;
+  const k = KEY_MAP[e.code];
+  if (!k) return;
   keys.add(k);
   // 移動キーを押したらマウス追従を止める（マウスを動かすと再開）
-  if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) mouse.steer = false;
-  if (e.code === 'Space' && !game.recording && !game.pausedForModal) {
+  if (MOVE_KEYS.includes(k)) mouse.steer = false;
+  if (e.repeat) return; // 押しっぱなしの自動リピートでは単発アクションを出さない
+  if (k === 'space' && !game.recording && !game.pausedForModal) {
     e.preventDefault();
     firePlayerScanWave();
   }
@@ -1361,10 +1387,21 @@ window.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('keyup', (e) => {
-  const k = e.key.toLowerCase();
+  const k = KEY_MAP[e.code];
+  if (!k) return;
   if (k === 'shift') releaseDriftBurst();
   keys.delete(k);
 });
+
+/** フォーカスが外れると keyup が届かないので、押下中の入力を全部離したことにする */
+function releaseAllInput() {
+  keys.clear();
+  boostHeld = false;
+  game.driftCharge = 0;
+  mouse.inside = false;
+}
+window.addEventListener('blur', releaseAllInput);
+document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAllInput(); });
 
 let stickVec: [number, number] = [0, 0];
 {
@@ -1395,6 +1432,7 @@ let stickVec: [number, number] = [0, 0];
   };
   zone.addEventListener('pointerup', reset);
   zone.addEventListener('pointercancel', reset);
+  zone.addEventListener('lostpointercapture', reset);
 }
 
 let boostHeld = false;
@@ -1794,20 +1832,95 @@ $('play-modes').querySelectorAll('button').forEach((b) => {
 $('res-retry').onclick = () => startBattle();
 $('res-sandbox').onclick = () => setPlayMode('sandbox');
 
+// ---- 画面数と表示方式 ----
+// 1画面：③スプライトスタック（既定）／②ガウシアン・スタック／①元の3DGS から選択
+// 2画面：③スプライトスタック ＋ 残り2種のどちらか
+// 3画面：3種すべて
+const STYLE_INFO: Record<RenderStyle, { title: string; short: string; color: string }> = {
+  stack: { title: '③ スプライトスタック', short: '🧱 ③ スプライトスタック（超軽量）', color: '#5ce1ff' },
+  gstack: { title: '② ガウシアン・スタック', short: '🌀 ② ガウシアン・スタック（滑らか）', color: '#c084fc' },
+  raw3dgs: { title: '① 元の3DGS', short: '🌫️ ① 元の3DGS（重い）', color: '#ffb547' },
+};
+
+/** 右側パネルの「表示方式」プルダウンを、画面数に合わせて作り直す */
+function syncStyleSelect() {
+  const sel = $<HTMLSelectElement>('stack-style-select');
+  const label = $('style-select-label');
+  sel.innerHTML = '';
+  const add = (v: string, text: string) => {
+    const o = document.createElement('option');
+    o.value = v; o.textContent = text;
+    sel.appendChild(o);
+  };
+  if (game.viewMode === 'single') {
+    label.textContent = '表示方式';
+    (['stack', 'gstack', 'raw3dgs'] as RenderStyle[]).forEach((s) => add(s, STYLE_INFO[s].short));
+    sel.value = game.singleStyle;
+    sel.disabled = false;
+  } else if (game.viewMode === 'split2') {
+    label.textContent = '③スプライトスタックと並べる方式';
+    (['gstack', 'raw3dgs'] as RenderStyle[]).forEach((s) => add(s, STYLE_INFO[s].short));
+    sel.value = game.compareStyle;
+    sel.disabled = false;
+  } else {
+    label.textContent = '表示方式';
+    add('all', '▥ 3種すべて表示中');
+    sel.disabled = true;
+  }
+}
+
+/** 変換演出（スキャン波・撃破時）が使う変換先を、いま主に見せている方式に合わせる */
+function syncTargetStyle() {
+  const st: 'gstack' | 'stack' = game.viewMode === 'single' && game.singleStyle === 'gstack' ? 'gstack' : 'stack';
+  game.targetStyle = st;
+  for (const inst of instances) inst.targetStyle = st;
+}
+
 function setViewMode(vm: ViewMode) {
   game.viewMode = vm;
   $<HTMLSelectElement>('view-mode-select').value = vm;
+  syncStyleSelect();
+  syncTargetStyle();
   sfx('convert');
   const msg = vm === 'single'
-    ? '🖥️ 通常表示に戻しました'
+    ? `🖥️ 1画面表示：${STYLE_INFO[game.singleStyle].title}（右の「表示方式」で切替）`
     : vm === 'split2'
-    ? '↔️ 左右比較表示：元の3DGS ⇔ 変換後スタックをリアルタイム比較！（Vキーで切替）'
-    : '▥ 3分割比較表示：元の3DGS ／ ガウシアン・スタック ／ スプライトスタックを同時表示！（Vキーで切替）';
+    ? `↔️ 2画面比較：③ スプライトスタック ⇔ ${STYLE_INFO[game.compareStyle].title}（Vキーで画面数を切替）`
+    : '▥ 3画面比較：③ スプライトスタック ／ ② ガウシアン・スタック ／ ① 元の3DGS を同時表示！（Vキーで切替）';
   toast(msg, false, 4500);
 }
 $<HTMLSelectElement>('view-mode-select').onchange = (e) => {
   setViewMode((e.target as HTMLSelectElement).value as ViewMode);
 };
+
+/** 表示方式を選ぶ（1画面ならその方式、2画面なら③の相手） */
+function setDisplayStyle(st: RenderStyle, withWave = true) {
+  if (game.viewMode === 'split3') {
+    toast('▥ 3画面表示では3種すべてを表示しています');
+    return;
+  }
+  if (game.viewMode === 'split2') {
+    if (st === 'stack') {
+      toast('↔️ 2画面表示の左は常に ③ スプライトスタックです');
+      return;
+    }
+    game.compareStyle = st;
+  } else {
+    game.singleStyle = st;
+  }
+  syncStyleSelect();
+  syncTargetStyle();
+  if (withWave) {
+    const p = game.player;
+    triggerScanWave(p?.x ?? 0, p?.z ?? 0, st !== 'raw3dgs', ISLAND_RADIUS * 2.2, 0, 0, 13, st === 'gstack' ? 'gstack' : 'stack');
+  }
+  sfx(st === 'stack' ? 'nova' : 'pulse');
+  toast(st === 'stack'
+    ? '🧱 ③ スプライトスタック表示（画像スライス焼き込みでメモリ約85〜90%削減）'
+    : st === 'gstack'
+    ? '🌀 ② ガウシアン・スタック表示（滑らかなまま事前ソート＆メモリ約38%削減）'
+    : '🌫️ ① 元の3DGS表示（毎フレーム3Dソート・メモリ最大）');
+}
 
 // 左上メモリパネル折りたたみ
 $('perf-toggle').onclick = () => {
@@ -1835,40 +1948,18 @@ $('sb-add10').onclick = () => {
   toast(`3DGSオブジェクトを10個追加しました（計 ${instances.length} 個）`);
 };
 
-$('sb-all-3dgs').onclick = () => {
-  triggerScanWave(0, 0, false, ISLAND_RADIUS * 2.2, 0, 0, 13);
-  sfx('pulse');
-  toast('🌫️ ① 元の3DGSへ戻します（毎フレーム3Dソート・メモリ最大）');
+// 性能比較バーの①②③ボタン：1画面ならその方式に切替（2・3画面なら1画面に戻して切替）
+const sandboxStyleButton = (st: RenderStyle) => () => {
+  if (game.viewMode !== 'single') setViewMode('single');
+  setDisplayStyle(st);
 };
-
-$('sb-all-gstack').onclick = () => {
-  game.targetStyle = 'gstack';
-  $<HTMLSelectElement>('stack-style-select').value = 'gstack';
-  if (game.player) game.player.targetStyle = 'gstack';
-  triggerScanWave(0, 0, true, ISLAND_RADIUS * 2.2, 0, 0, 13, 'gstack');
-  sfx('pulse');
-  toast('🌀 ② ガウシアン・スタックへ変換！（ドット化せず滑らかなまま事前ソート＆メモリ約38%削減）');
-};
-
-$('sb-all-pixel').onclick = () => {
-  game.targetStyle = 'stack';
-  $<HTMLSelectElement>('stack-style-select').value = 'stack';
-  if (game.player) game.player.targetStyle = 'stack';
-  triggerScanWave(0, 0, true, ISLAND_RADIUS * 2.2, 0, 0, 13, 'stack');
-  sfx('nova');
-  toast('🧱 ③ スプライトスタックへ変換！（画像スライス焼き込みでメモリ約85〜90%削減！）');
-};
+$('sb-all-3dgs').onclick = sandboxStyleButton('raw3dgs');
+$('sb-all-gstack').onclick = sandboxStyleButton('gstack');
+$('sb-all-pixel').onclick = sandboxStyleButton('stack');
 
 $<HTMLSelectElement>('stack-style-select').onchange = (e) => {
-  const st = (e.target as HTMLSelectElement).value as 'gstack' | 'stack';
-  game.targetStyle = st;
-  for (const inst of instances) {
-    inst.targetStyle = st;
-  }
-  sfx('convert');
-  toast(st === 'gstack'
-    ? '🌀 変換方式を「ガウシアン・スタック（滑らか・ドット化なし）」に切り替えました'
-    : '🧱 変換方式を「スプライトスタック（画像スライス・超軽量）」に切り替えました');
+  const v = (e.target as HTMLSelectElement).value;
+  if (v === 'stack' || v === 'gstack' || v === 'raw3dgs') setDisplayStyle(v);
 };
 
 $('sb-reset').onclick = () => {
@@ -3417,31 +3508,21 @@ function loop() {
   };
 
   const th = THEMES[game.theme] ?? THEMES.auto;
+  // 基本はスプライトスタック：分割表示でも左端は常に ③ スプライトスタック
+  const pane = (x: number, pw: number, st: RenderStyle): Pane =>
+    ({ x, w: pw, override: st, title: STYLE_INFO[st].title, color: STYLE_INFO[st].color });
   const panes: Pane[] = game.viewMode === 'split3'
     ? (() => {
         const w1 = Math.floor(w / 3);
         const w2 = Math.floor(w / 3);
-        const w3 = w - w1 - w2;
-        return [
-          { x: 0, w: w1, override: 'raw3dgs', title: '① 元の3DGS', color: '#ffb547' },
-          { x: w1, w: w2, override: 'gstack', title: '② ガウシアン・スタック', color: '#c084fc' },
-          { x: w1 + w2, w: w3, override: 'stack', title: '③ スプライトスタック', color: '#5ce1ff' },
-        ];
+        return [pane(0, w1, 'stack'), pane(w1, w2, 'gstack'), pane(w1 + w2, w - w1 - w2, 'raw3dgs')];
       })()
     : game.viewMode === 'split2'
     ? (() => {
         const w1 = Math.floor(w / 2);
-        const rightIsGs = game.targetStyle === 'gstack';
-        return [
-          { x: 0, w: w1, override: 'raw3dgs', title: '① 元の3DGS', color: '#ffb547' },
-          {
-            x: w1, w: w - w1, override: game.targetStyle,
-            title: rightIsGs ? '② ガウシアン・スタック' : '③ スプライトスタック',
-            color: rightIsGs ? '#c084fc' : '#5ce1ff',
-          },
-        ];
+        return [pane(0, w1, 'stack'), pane(w1, w - w1, game.compareStyle)];
       })()
-    : [{ x: 0, w, title: '', color: '#ffffff' }];
+    : [pane(0, w, game.singleStyle)];
 
   const rendered: RenderedPane[] = [];
   world.beginFrameTiming();
@@ -3496,6 +3577,7 @@ function loop() {
   });
   Object.assign(assets, loaded);
   $('loading-overlay').hidden = true;
+  syncStyleSelect();
   setPlayMode('battle');
   requestAnimationFrame(loop);
 })();

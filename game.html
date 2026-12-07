@@ -109,9 +109,9 @@
     <div id="sandbox-bar" hidden>
       <span class="bar-lbl">📊 3方式ベンチマーク：</span>
       <button id="sb-add10">➕ +10個追加</button>
-      <button id="sb-all-3dgs">🌫️ ① 元の3DGS（重い）</button>
-      <button id="sb-all-gstack">🌀 ② ガウシアン・スタック（滑らか）</button>
       <button id="sb-all-pixel" class="primary-sm">🧱 ③ スプライトスタック（超軽量）</button>
+      <button id="sb-all-gstack">🌀 ② ガウシアン・スタック（滑らか）</button>
+      <button id="sb-all-3dgs">🌫️ ① 元の3DGS（重い）</button>
       <button id="sb-reset">🔄 リセット</button>
     </div>
 
@@ -140,18 +140,19 @@
     <!-- 右側クイックパネル -->
     <aside id="quick-box">
       <div class="mini-slider">
-        <span>画面の比較表示 <kbd>V</kbd></span>
+        <span>画面数 <kbd>V</kbd></span>
         <select id="view-mode-select" title="同じ場面を方式違いで並べて表示します">
-          <option value="single" selected>🖥️ 通常表示</option>
-          <option value="split2">↔️ 左右比較（元の3DGS ⇔ 変換後）</option>
-          <option value="split3">▥ 3分割（3DGS / Gスタック / スプライト）</option>
+          <option value="single" selected>🖥️ 1画面</option>
+          <option value="split2">↔️ 2画面（スプライト ＋ 1種）</option>
+          <option value="split3">▥ 3画面（3種すべて）</option>
         </select>
       </div>
       <div class="mini-slider">
-        <span>変換後のスタック方式</span>
-        <select id="stack-style-select" title="ガウシアン・スタック（滑らかなガウシアンのまま輪切り）か、スプライトスタック（画像スライスで超軽量）かを選びます">
-          <option value="stack" selected>🧱 スプライトスタック（超軽量）</option>
-          <option value="gstack">🌀 ガウシアン・スタック（滑らか）</option>
+        <span id="style-select-label">表示方式</span>
+        <select id="stack-style-select" title="1画面ならその方式で、2画面なら③スプライトスタックの隣に並べる方式を選びます">
+          <option value="stack" selected>🧱 ③ スプライトスタック（超軽量）</option>
+          <option value="gstack">🌀 ② ガウシアン・スタック（滑らか）</option>
+          <option value="raw3dgs">🌫️ ① 元の3DGS（重い）</option>
         </select>
       </div>
       <div class="mini-slider">
