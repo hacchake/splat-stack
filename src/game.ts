@@ -1350,7 +1350,7 @@ const keys = new Set<string>();
  * Shift の有無で文字が変わったりして keydown と keyup が食い違い「押しっぱなし」が残るため使わない
  */
 const KEY_MAP: Record<string, string> = {
-  KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', KeyE: 'e', KeyV: 'v',
+  KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', KeyE: 'e', KeyV: 'v', KeyF: 'f',
   ArrowUp: 'arrowup', ArrowDown: 'arrowdown', ArrowLeft: 'arrowleft', ArrowRight: 'arrowright',
   ShiftLeft: 'shift', ShiftRight: 'shift', Space: 'space',
 };
@@ -1373,14 +1373,13 @@ window.addEventListener('keydown', (e) => {
   const k = KEY_MAP[e.code];
   if (!k) return;
   keys.add(k);
-  // 移動キーを押したらマウス追従を止める（マウスを動かすと再開）
-  if (MOVE_KEYS.includes(k)) mouse.steer = false;
   if (e.repeat) return; // 押しっぱなしの自動リピートでは単発アクションを出さない
   if (k === 'space' && !game.recording && !game.pausedForModal) {
     e.preventDefault();
     firePlayerScanWave();
   }
   if (k === 'e' && !game.recording && !game.pausedForModal) jumpOrSlamPlayer();
+  if (k === 'f' && !game.recording) setMouseFollow(!mouseFollow);
   if (k === 'v' && !game.recording && !game.pausedForModal) {
     const order: ViewMode[] = ['single', 'split2', 'split3'];
     setViewMode(order[(order.indexOf(game.viewMode) + 1) % order.length]);
@@ -1667,7 +1666,23 @@ window.addEventListener('pointerup', () => {
 });
 
 // ---- マウス操作（バトル中）：カーソルの方へ走る／左クリック＝ジャンプ・空中プレス／右クリック長押し＝ドリフト ----
-const mouse = { x: 0, y: 0, inside: false, steer: false };
+const mouse = { x: 0, y: 0, inside: false };
+const FOLLOW_KEY = 'splatStackWorld.mouseFollow';
+/** カーソル追従 ON/OFF（OFF のときマウスはクリック操作だけ。WASD と併用しやすい）。既定は OFF */
+let mouseFollow = (() => { try { return localStorage.getItem(FOLLOW_KEY) === '1'; } catch { return false; } })();
+function setMouseFollow(on: boolean, silent = false) {
+  mouseFollow = on;
+  try { localStorage.setItem(FOLLOW_KEY, on ? '1' : '0'); } catch { /* 保存不可環境は無視 */ }
+  $<HTMLInputElement>('chk-mousefollow').checked = on;
+  if (!silent) {
+    sfx('convert');
+    toast(on
+      ? '🖱️ カーソル追従 ON：キーを押していない間はカーソルの方へ走ります（Fキーで切替）'
+      : '⌨️ カーソル追従 OFF：WASD/矢印で移動、マウスは左右クリックのアクションだけ（Fキーで切替）');
+  }
+}
+$<HTMLInputElement>('chk-mousefollow').onchange = (e) => setMouseFollow((e.target as HTMLInputElement).checked);
+setMouseFollow(mouseFollow, true);
 /** バトル中のマウス：左右クリックはアクション、カメラ回転は中ボタンドラッグ */
 const mouseBattle = (e: MouseEvent) =>
   game.mode === 'battle' && (!(e instanceof PointerEvent) || e.pointerType === 'mouse');
@@ -1680,14 +1695,12 @@ const mouseBattle = (e: MouseEvent) =>
   canvas.addEventListener('mousemove', (e) => {
     setPos(e);
     mouse.inside = true;
-    if (Math.abs(e.movementX) + Math.abs(e.movementY) > 0) mouse.steer = true;
   });
   canvas.addEventListener('mouseenter', (e) => { setPos(e); mouse.inside = true; });
   canvas.addEventListener('mouseleave', () => { mouse.inside = false; });
   canvas.addEventListener('mousedown', (e) => {
     if (!mouseBattle(e) || game.recording || game.pausedForModal || game.battleOver) return;
     setPos(e);
-    mouse.steer = true;
     if (e.button === 0) {
       jumpOrSlamPlayer();
     } else if (e.button === 2) {
@@ -2213,7 +2226,7 @@ function stepWorld(dt: number) {
       let wz = -ix * sy + iy * cy;
 
       // マウス操作：キー・スティック入力がないときは、カーソルの方へ走る（自機の近くで止まる）
-      if (il < 0.05 && mouse.steer && mouse.inside && game.mode === 'battle' && game.viewMode === 'single') {
+      if (il < 0.05 && mouseFollow && mouse.inside && game.mode === 'battle' && game.viewMode === 'single') {
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const [tx, tz] = world.unprojectGround(mouse.x * dpr, mouse.y * dpr, cam, canvas.width, canvas.height);
         const dx = tx - p.x, dz = tz - p.z;

@@ -160,6 +160,7 @@
         <input id="explode-range" type="range" min="1" max="3" step="0.05" value="1" />
       </div>
       <label class="chk"><input type="checkbox" id="chk-outline" checked /> 輪郭線くっきり</label>
+      <label class="chk" title="ON：キーを押していない間はカーソルの方へ走る／OFF：移動はWASD・矢印、マウスはクリック操作だけ"><input type="checkbox" id="chk-mousefollow" /> 🖱️ カーソルを追って走る <kbd>F</kbd></label>
       <label class="upload-btn" title="自分の .ply / .splat / .spz / .vox / PNGシートを読み込んで自機や建物にします">
         📦 自分のスキャンを召喚
         <input id="custom-file" type="file" accept=".ply,.splat,.spz,.vox,.png,.zip" />
@@ -221,8 +222,8 @@
     </div>
 
     <div id="controls-hint">
-🖱️ マウス：カーソルの方へ走る ｜ 左クリック：ジャンプ＆空中プレス ｜ 右クリック長押し：ドリフト体当たり ｜ 中ボタンドラッグ：視点回転<br />
-      ⌨️ キーボード：WASD/矢印：運転 ｜ Shift長押し：ドリフト ｜ E：ジャンプ＆空中プレス ｜ Space：超スキャン波
+⌨️ WASD/矢印：運転 ｜ Shift長押し：ドリフト ｜ E：ジャンプ＆空中プレス ｜ Space：超スキャン波 ｜ F：カーソル追従 ON/OFF<br />
+      🖱️ 左クリック：ジャンプ＆空中プレス ｜ 右クリック長押し：ドリフト体当たり ｜ 中ボタンドラッグ：視点回転 ｜ （追従ONなら）カーソルの方へ走る
     </div>
 
     <div id="drop-overlay" hidden><div>ここにドロップして召喚！（.ply / .splat / .spz / .vox / .png）</div></div>
