@@ -216,7 +216,7 @@ body.in-battle #quick-box { top: 214px; }
 }
 
 /* ---- モーダル＆3択パワーアップカード ---- */
-#upgrade-modal, #battle-result, #summon-modal, #loading-overlay, #pause-modal {
+#upgrade-modal, #battle-result, #summon-modal, #loading-overlay, #pause-modal, #room-modal, #meta-modal {
   position: absolute; inset: 0; z-index: 30;
   background: rgba(8, 10, 15, 0.75); backdrop-filter: blur(6px);
   display: flex; align-items: center; justify-content: center; padding: 16px;
@@ -303,3 +303,21 @@ body.in-battle #quick-box { top: 214px; }
   .upgrade-grid { grid-template-columns: 1fr; }
   .skill-tree { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* ---- ローグライク：引き直し・天使/悪魔の部屋・タレント ---- */
+.upg-tools { display: flex; justify-content: center; margin: 10px 0 4px; }
+.upg-tools button { font-size: 12.5px; }
+.upg-tools button:disabled { opacity: 0.45; cursor: not-allowed; }
+.upgrade-grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.upg-btn:disabled { opacity: 0.45; cursor: not-allowed; filter: grayscale(0.6); }
+#meta-modal { z-index: 31; }
+.meta-row { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 0 0 12px; font-size: 13px; }
+.meta-row select { width: auto; }
+.talent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; margin-bottom: 14px; text-align: left; }
+.talent { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: rgba(255, 255, 255, 0.03); display: flex; flex-direction: column; gap: 4px; }
+.talent .t-head { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 13px; }
+.talent .t-pips { margin-left: auto; color: var(--accent); font-size: 11px; letter-spacing: 1px; }
+.talent .t-desc { font-size: 11.5px; color: var(--muted); min-height: 2.4em; }
+.talent button { font-size: 12px; padding: 5px 8px; }
+.talent button:disabled { opacity: 0.45; cursor: not-allowed; }
+.talent.maxed { border-color: rgba(255, 209, 102, 0.6); }

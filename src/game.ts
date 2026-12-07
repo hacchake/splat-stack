@@ -281,6 +281,47 @@ const delayed: Delayed[] = [];
 let banner: Banner | null = null;
 const RANK_KEY = 'splatStackWorld.ranking.v1';
 
+// ---------------- ローグライク：チャプター＝10部屋（5部屋目に中ボス、10部屋目にボス） ----------------
+const ROOMS = 10;
+const chapterOf = (wave: number) => Math.floor((wave - 1) / ROOMS) + 1;
+const roomOf = (wave: number) => ((wave - 1) % ROOMS) + 1;
+const stageLabel = (wave: number) => `${chapterOf(wave)}-${roomOf(wave)}`;
+type PortalType = 'normal' | 'angel' | 'devil' | 'chapter';
+const PORTAL_INFO: Record<PortalType, { icon: string; label: string; hint: string; col: string }> = {
+  normal: { icon: '🚪', label: '次の部屋へ', hint: '光る扉へ進め！', col: '92,225,255' },
+  angel: { icon: '😇', label: '天使の部屋', hint: '扉の先で天使が待っている…', col: '255,215,110' },
+  devil: { icon: '😈', label: '悪魔の部屋', hint: '扉の先で悪魔が取引を持ちかける…', col: '255,70,90' },
+  chapter: { icon: '🌟', label: '次のチャプターへ', hint: '天使の祝福を受けて次のチャプターへ！', col: '255,215,110' },
+};
+
+// ---------------- 永続データ：ゴールド・タレント・記録（このブラウザに保存） ----------------
+const META_KEY = 'splatStackWorld.meta.v1';
+interface Meta { gold: number; talents: Record<string, number>; best: number; clearedCh: number; startCh: number }
+function loadMeta(): Meta {
+  const def: Meta = { gold: 0, talents: {}, best: 0, clearedCh: 0, startCh: 1 };
+  try {
+    const m = JSON.parse(localStorage.getItem(META_KEY) || 'null');
+    if (m && typeof m === 'object') return { ...def, ...m, talents: { ...(m.talents ?? {}) } };
+  } catch { /* 壊れていたら初期値 */ }
+  return def;
+}
+const meta = loadMeta();
+function saveMeta() {
+  try { localStorage.setItem(META_KEY, JSON.stringify(meta)); } catch { /* 保存不可環境は無視 */ }
+}
+interface TalentDef { id: string; icon: string; title: string; max: number; base: number; desc: (l: number) => string }
+const TALENTS: TalentDef[] = [
+  { id: 'hp', icon: '❤️', title: '強化シールド', max: 3, base: 80, desc: (l) => `最大シールド +${l}` },
+  { id: 'power', icon: '⚔️', title: 'スキャン出力', max: 5, base: 50, desc: (l) => `敵に与えるダメージ +${l * 8}%` },
+  { id: 'exp', icon: '📚', title: '学習効率', max: 5, base: 40, desc: (l) => `獲得経験値 +${l * 10}%` },
+  { id: 'nova', icon: '🔋', title: '予備バッテリー', max: 4, base: 40, desc: (l) => `開幕の超スキャン波ゲージ +${l * 10}%` },
+  { id: 'magnet', icon: '🧲', title: '吸引コイル', max: 3, base: 40, desc: (l) => `スターを引き寄せる範囲 +${l * 15}%` },
+  { id: 'reroll', icon: '🎲', title: '引き直し券', max: 2, base: 120, desc: (l) => `スキル候補の引き直し +${l} 回（出撃ごと）` },
+  { id: 'revive', icon: '😇', title: '天使の加護', max: 1, base: 300, desc: () => 'シールドが尽きても1度だけ全回復して復活' },
+];
+const tl = (id: string) => meta.talents[id] ?? 0;
+const talentCost = (t: TalentDef, l: number) => t.base * (l + 1);
+
 // ---------------- スクロールステージ（バイオーム＆チャンク生成の飾りオブジェクト） ----------------
 type Pal = { grass1: [number, number, number]; grass2: [number, number, number]; road: [number, number, number]; cliff: [number, number, number] };
 interface Biome { name: string; pal: Pal | null; decor: string[] }
@@ -422,6 +463,15 @@ const game = {
   // スクロールステージ
   survivalTime: 0,
   biome: 0,
+
+  // ローグライク（部屋制・扉・天使/悪魔・引き直し・ゴールド・復活）
+  portal: null as null | { x: number; z: number; type: PortalType },
+  gold: 0,
+  rerolls: 1,
+  revives: 0,
+  pendingPicks: 0,
+  dmgMul: 1.0,
+  roomFadeAt: 0,
 
   // カスタム召喚データ保持
   customPending: null as null | { name: string; data: SplatData; R: M3; assetId: string },
@@ -596,20 +646,28 @@ function startBattle() {
   sliceBursts.length = 0;
   banner = null;
 
-  game.wave = 1;
+  const startCh = Math.max(1, Math.min(meta.startCh, meta.clearedCh + 1));
+  game.wave = (startCh - 1) * ROOMS + 1;
   game.waveKills = 0;
   game.waveQuota = 10;
   game.intermission = 0;
   game.bossAlive = false;
   game.spawnTimer = 0.4;
-  game.hp = 5;
-  game.maxHp = 5;
+  // タレント（永続強化）を反映
+  game.maxHp = 5 + tl('hp');
+  game.hp = game.maxHp;
+  game.dmgMul = 1 + 0.08 * tl('power');
+  game.rerolls = 1 + tl('reroll');
+  game.revives = tl('revive');
+  game.gold = 0;
+  game.portal = null;
+  game.pendingPicks = 0;
   game.kills = 0;
   game.score = 0;
   game.totalSavedBytes = 0;
   game.combo = 0;
   game.comboTimer = 0;
-  game.nova = 60;
+  game.nova = 60 + 10 * tl('nova');
   game.overloadLimitMB = 80;
   game.overloadGrace = 0;
   game.battleOver = false;
@@ -624,12 +682,12 @@ function startBattle() {
   game.waveRadiusMul = 1.0;
   game.novaChargeMul = 1.0;
   game.slamMul = 1.0;
-  game.magnetMul = 1.0;
+  game.magnetMul = 1.0 + 0.15 * tl('magnet');
   game.autoPulseInterval = 2.1;
   game.autoPulseTimer = 0.9;
   game.satelliteCount = 0;
   game.skills = {};
-  game.expMul = 1.0;
+  game.expMul = 1.0 + 0.1 * tl('exp');
   game.beamTimer = 1.0;
   game.slicerTimer = 1.0;
   game.satShotTimer = 1.0;
@@ -639,7 +697,7 @@ function startBattle() {
   game.swarmTimer = 14;
   game.eliteSpawned = false;
   game.survivalTime = 0;
-  game.biome = 0;
+  game.biome = startCh - 1;
   clearFieldState();
   updateSkillBar();
 
@@ -650,13 +708,11 @@ function startBattle() {
   cam.x = 0; cam.z = 0;
   updateChunks(0, 0);
 
-  // 開幕からすぐ戦えるように初期の野生3DGSモンスターを6体召喚
-  for (let i = 0; i < 6; i++) {
-    spawnEnemy((i / 6) * Math.PI * 2 + 0.3);
-  }
+  $('room-modal').hidden = true;
+  $('meta-modal').hidden = true;
+  beginWave(game.wave);
   updateBattleHud(0);
-  showBanner('WAVE 1', `${BIOMES[0].name}　野生の3DGSを ${game.waveQuota} 体スタック化せよ！`, '#ffb547');
-  toast('⚔️ VRAM防衛バトル開始！ステージはどこまでもスクロールします。レベルアップでスキルツリーを伸ばそう！', false, 6000);
+  toast('⚔️ 出撃！部屋の敵を倒すと光る扉が出現。5部屋目は中ボス、10部屋目はボス。倒れても🪙ゴールドでタレントを強化できる！', false, 6500);
 }
 
 /** スクロールステージ用の一時データ（飾り・弾・床）を全消去 */
@@ -685,16 +741,17 @@ function hash3(a: number, b: number, c: number) {
 function updateChunks(px: number, pz: number) {
   const ci = Math.floor(px / CHUNK), cj = Math.floor(pz / CHUNK);
   const decor = BIOMES[game.biome % BIOMES.length].decor;
+  const sd = game.wave * 1013; // 部屋ごとに配置を変える
   for (let dj = -2; dj <= 2; dj++) {
     for (let di = -2; di <= 2; di++) {
       const i = ci + di, j = cj + dj;
       const key = `${i},${j}`;
       if (chunks.has(key)) continue;
       const list: WorldInstance[] = [];
-      const n = Math.floor(hash3(i, j, game.biome * 7 + 1) * 3.2);
+      const n = Math.floor(hash3(i, j, game.biome * 7 + 1 + sd) * 3.2);
       for (let k = 0; k < n; k++) {
-        const x = (i + 0.1 + hash3(i, j, k * 3 + 11) * 0.8) * CHUNK;
-        const z = (j + 0.1 + hash3(i, j, k * 3 + 12) * 0.8) * CHUNK;
+        const x = (i + 0.1 + hash3(i, j, k * 3 + 11 + sd) * 0.8) * CHUNK;
+        const z = (j + 0.1 + hash3(i, j, k * 3 + 12 + sd) * 0.8) * CHUNK;
         if (Math.hypot(x - px, z - pz) < 4) continue;
         if (Math.abs(x) > FIELD_HALF - 1.5 || Math.abs(z) > FIELD_HALF - 1.5) continue;
         const kind = decor[Math.floor(hash3(i, j, k * 3 + 13) * decor.length) % decor.length];
@@ -732,45 +789,223 @@ function showBanner(text: string, sub: string, color: string, life = 2.4) {
   banner = { text, sub, color, life, maxLife: life };
 }
 
+/** 部屋クリア：残りを一掃してスターを回収し、次の部屋への扉を出す */
 function clearWave() {
-  const bonus = 500 * game.wave + game.hp * 100;
+  const room = roomOf(game.wave), ch = chapterOf(game.wave);
+  const bonus = 300 * game.wave + game.hp * 100;
   game.score += bonus;
-  game.intermission = 3.0;
+  game.intermission = 1;
+  const goldGain = room === ROOMS ? 60 + 40 * ch : 4 + room;
+  game.gold += goldGain;
   sfx('levelup');
-  // 残っている雑魚を一掃（クリア演出の大スキャン波）
-  if (game.player) triggerScanWave(game.player.x, game.player.z, true, ISLAND_RADIUS * 2.2, 999, 6, 16);
+  const p = game.player;
+  if (p) triggerScanWave(p.x, p.z, true, ISLAND_RADIUS * 2.2, 999, 6, 16);
   projectiles.length = 0;
   hazards.length = 0;
-  const nextIsBoss = (game.wave + 1) % 3 === 0;
-  const stageClear = game.wave % 3 === 0;
+  for (const st of instances) if (st.isStar) (st as any).vacuum = true;
+  const type: PortalType = room === ROOMS ? 'chapter' : room === 5 ? 'devil' : room === 2 || room === 7 ? 'angel' : 'normal';
+  if (p) {
+    // 扉はフィールドの中央寄り・自機の少し先に出す
+    let dx = -p.x, dz = -p.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 3) { dx = 0; dz = -1; } else { dx /= d; dz /= d; }
+    game.portal = { x: clampField(p.x + dx * 5, 3), z: clampField(p.z + dz * 5, 3), type };
+  }
+  if (room === ROOMS) {
+    meta.clearedCh = Math.max(meta.clearedCh, ch);
+    saveMeta();
+  }
   showBanner(
-    stageClear ? 'STAGE CLEAR!' : `WAVE ${game.wave} CLEAR!`,
-    `ボーナス +${bonus.toLocaleString()} pt${nextIsBoss ? '　…次は巨大ボスが来る！' : stageClear ? '　…次のステージへ進め！' : ''}`,
-    '#4ade80', 2.8,
+    room === ROOMS ? `CHAPTER ${ch} CLEAR!` : `STAGE ${ch}-${room} CLEAR!`,
+    `+${bonus.toLocaleString()} pt ／ 🪙+${goldGain}　${PORTAL_INFO[type].hint}`,
+    '#4ade80', 3.0,
   );
 }
 
+/** 扉に入った：敵と飾りを片付けて自機を中央へ。特別な部屋なら天使・悪魔が現れる */
+function enterPortal() {
+  const pt = game.portal;
+  const p = game.player;
+  if (!pt || !p) return;
+  game.portal = null;
+  for (let i = instances.length - 1; i >= 0; i--) {
+    const o = instances[i];
+    if (o.isEnemy || o.isStar) instances.splice(i, 1);
+  }
+  projectiles.length = 0;
+  hazards.length = 0;
+  waves.length = 0;
+  clearFieldState();
+  p.x = 0; p.z = 0; p.y = 0;
+  game.vx = 0; game.vz = 0; game.vy = 0;
+  game.slamming = false;
+  cam.x = 0; cam.z = 0;
+  game.roomFadeAt = performance.now();
+  sfx('nova');
+  beginWave(game.wave + 1);
+  updateChunks(0, 0);
+  if (pt.type === 'angel' || pt.type === 'chapter') openAngelModal(pt.type === 'chapter');
+  else if (pt.type === 'devil') openDevilModal();
+}
+
 function beginWave(n: number) {
-  const newStage = game.wave % 3 === 0 && n > game.wave;
+  const room = roomOf(n), ch = chapterOf(n);
   game.wave = n;
   game.waveKills = 0;
   game.intermission = 0;
   game.eliteSpawned = false;
   game.overloadLimitMB = 80 + (n - 1) * 6;
-  if (newStage) advanceBiome();
-  const isBossWave = n % 3 === 0;
-  if (isBossWave) {
+  if (ch - 1 !== game.biome) {
+    // 新しいチャプター：見た目（バイオーム）が変わる
+    game.biome = ch - 1;
+    for (const list of chunks.values()) for (const inst of list) removeInstance(inst);
+    chunks.clear();
+    if (game.player) updateChunks(game.player.x, game.player.z);
+  }
+  const stageName = BIOMES[game.biome % BIOMES.length].name;
+  if (room === 5 || room === ROOMS) {
     game.waveQuota = 0;
     spawnEnemy(undefined, true);
-    showBanner(`⚠ BOSS WAVE ${n}`, '着地の赤い衝撃波はジャンプ（E）でかわせ！', '#ff5c6c', 3.0);
+    showBanner(room === ROOMS ? `⚠ CHAPTER ${ch} BOSS` : `⚠ STAGE ${ch}-${room} 中ボス`, '着地の赤い衝撃波はジャンプ（E）でかわせ！', '#ff5c6c', 3.0);
   } else {
-    game.waveQuota = 8 + n * 4;
-    const stageName = BIOMES[game.biome % BIOMES.length].name;
+    game.waveQuota = Math.min(36, 5 + room * 2 + (ch - 1) * 5);
+    for (let i = 0; i < 4; i++) spawnEnemy((i / 4) * Math.PI * 2 + Math.random());
     showBanner(
-      newStage ? `STAGE ${game.biome + 1}` : `WAVE ${n}`,
+      room === 1 ? `CHAPTER ${ch}` : `STAGE ${ch}-${room}`,
       `${stageName}　野生の3DGSを ${game.waveQuota} 体スタック化せよ！`,
-      newStage ? '#5ce1ff' : '#ffb547', newStage ? 3.0 : 2.4,
+      room === 1 ? '#5ce1ff' : '#ffb547', room === 1 ? 3.0 : 2.4,
     );
+  }
+}
+
+// ---------------- 天使・悪魔の部屋 ----------------
+interface RoomChoice { icon: string; title: string; desc: string; tag: string; color: string; disabled?: boolean; fn: () => void }
+function openRoomModal(title: string, desc: string, choices: RoomChoice[]) {
+  game.pausedForModal = true;
+  $('room-title').textContent = title;
+  $('room-desc').textContent = desc;
+  const box = $('room-choices');
+  box.innerHTML = '';
+  choices.forEach((c, idx) => {
+    const btn = document.createElement('button');
+    btn.className = 'upg-btn';
+    btn.style.setProperty('--br', c.color);
+    btn.disabled = !!c.disabled;
+    btn.innerHTML = `
+      <span class="upg-icon">${c.icon}</span>
+      <span class="upg-title">[${idx + 1}] ${c.title}</span>
+      <span class="upg-tag">${c.tag}</span>
+      <span class="upg-desc">${c.desc}</span>
+    `;
+    btn.onclick = () => {
+      $('room-modal').hidden = true;
+      game.pausedForModal = false;
+      c.fn();
+    };
+    box.appendChild(btn);
+  });
+  $('room-modal').hidden = false;
+}
+
+function openAngelModal(chapter: boolean) {
+  sfx('chest');
+  openRoomModal(
+    chapter ? '🌟 チャプター突破！ 天使の祝福' : '😇 天使の部屋',
+    '天使がひとつだけ願いを叶えてくれる。どちらを選ぶ？',
+    [
+      {
+        icon: '❤️', title: '癒やしの光', tag: '回復', color: '#ff758f',
+        desc: game.hp >= game.maxHp ? 'シールドは満タン。かわりに最大シールド +1' : `シールドを全回復（${game.hp} → ${game.maxHp}）`,
+        fn: () => {
+          if (game.hp >= game.maxHp) game.maxHp++;
+          game.hp = game.maxHp;
+          sfx('levelup');
+          if (game.player) addPopup(game.player.x, 1.6, game.player.z, '❤️ シールド全回復！', '#ff758f', 1.2);
+        },
+      },
+      {
+        icon: '🎁', title: '天使の贈り物', tag: 'スキル', color: '#ffd166',
+        desc: 'スキルを1つ選んで獲得する',
+        fn: () => openUpgradeModal('angel'),
+      },
+    ],
+  );
+}
+
+function openDevilModal() {
+  sfx('boss');
+  const can = game.maxHp > 1;
+  openRoomModal(
+    '😈 悪魔の部屋',
+    '「最大シールドを1つ差し出せば、力を2つくれてやろう…」',
+    [
+      {
+        icon: '🩸', title: '取引する', tag: 'ハイリスク', color: '#ff5c6c', disabled: !can,
+        desc: can ? `最大シールド -1（${game.maxHp} → ${game.maxHp - 1}）のかわりにスキルを2つ続けて獲得` : '最大シールドが1しかないので取引できない',
+        fn: () => {
+          game.maxHp = Math.max(1, game.maxHp - 1);
+          game.hp = Math.min(game.hp, game.maxHp);
+          game.pendingPicks = 1;
+          openUpgradeModal('devil');
+        },
+      },
+      {
+        icon: '🙅', title: '断る', tag: '安全', color: '#aab0c4',
+        desc: '取引はしない。悪魔が置いていった 🪙 30 ゴールドを拾う',
+        fn: () => {
+          game.gold += 30;
+          if (game.player) addPopup(game.player.x, 1.6, game.player.z, '🪙 +30', '#ffd166', 1.1);
+        },
+      },
+    ],
+  );
+}
+
+// ---------------- タレント強化画面（永続アップグレード・チャプター選択） ----------------
+function openMetaModal() {
+  renderMeta();
+  $('meta-modal').hidden = false;
+}
+
+function renderMeta() {
+  const best = meta.best > 0 ? stageLabel(meta.best) : '—';
+  $('meta-info').textContent = `所持ゴールド 🪙 ${meta.gold.toLocaleString()}　／　最高到達ステージ ${best}　／　クリアしたチャプター ${meta.clearedCh}`;
+  const sel = $<HTMLSelectElement>('meta-chapter');
+  sel.innerHTML = '';
+  const maxCh = Math.min(BIOMES.length * 3, meta.clearedCh + 1);
+  for (let c = 1; c <= maxCh; c++) {
+    const o = document.createElement('option');
+    o.value = String(c);
+    o.textContent = `CHAPTER ${c}　${BIOMES[(c - 1) % BIOMES.length].name}${c > meta.clearedCh ? '（未クリア）' : ''}`;
+    sel.appendChild(o);
+  }
+  meta.startCh = Math.max(1, Math.min(meta.startCh, maxCh));
+  sel.value = String(meta.startCh);
+  const box = $('meta-talents');
+  box.innerHTML = '';
+  for (const t of TALENTS) {
+    const l = tl(t.id);
+    const maxed = l >= t.max;
+    const cost = talentCost(t, l);
+    const el = document.createElement('div');
+    el.className = 'talent' + (maxed ? ' maxed' : '');
+    el.innerHTML = `
+      <div class="t-head"><span>${t.icon}</span><span>${t.title}</span><span class="t-pips">${'●'.repeat(l)}${'○'.repeat(t.max - l)}</span></div>
+      <div class="t-desc">${maxed ? '最大まで強化済み：' + t.desc(l) : (l > 0 ? '今：' + t.desc(l) + '<br>' : '') + '次：' + t.desc(l + 1)}</div>
+    `;
+    const btn = document.createElement('button');
+    btn.textContent = maxed ? '✔ MAX' : `🪙 ${cost} で強化`;
+    btn.disabled = maxed || meta.gold < cost;
+    btn.onclick = () => {
+      if (maxed || meta.gold < cost) return;
+      meta.gold -= cost;
+      meta.talents[t.id] = l + 1;
+      saveMeta();
+      sfx('levelup');
+      renderMeta();
+    };
+    el.appendChild(btn);
+    box.appendChild(el);
   }
 }
 
@@ -859,9 +1094,10 @@ function spawnEnemy(forceAngle?: number, asBoss = false) {
 
   if (asBoss) {
     const bossKinds = ['b_king', 'b_golem', 'b_eye'];
-    const kind = bossKinds[Math.floor(game.wave / 3 - 1 + bossKinds.length) % bossKinds.length];
+    const bi = (chapterOf(game.wave) - 1) * 2 + (roomOf(game.wave) === ROOMS ? 1 : 0);
+    const kind = bossKinds[bi % bossKinds.length];
     const scale = kind === 'b_eye' ? 2.3 : 2.0;
-    const hp = 320 + game.wave * 90;
+    const hp = Math.round((320 + game.wave * 90) * (roomOf(game.wave) === 5 ? 0.75 : 1.1));
     game.bossAlive = true;
     const b = makeInstance(kind, x, z, ang + Math.PI, 0, scale);
     b.isEnemy = true;
@@ -1003,6 +1239,7 @@ function damageEnemy(
 ) {
   // ゲームオーバー後に残ったスキャン波で撃破数・スコアが増え続けないように
   if (!e.isEnemy || e.hp === undefined || e.maxHp === undefined || e.hp <= 0 || (game.mode === 'battle' && game.battleOver)) return;
+  if (game.mode === 'battle') dmg *= game.dmgMul;
   e.hp = Math.max(0, e.hp - dmg);
   e.hitFlash = 1.0;
   e.wobbleAmp = Math.max(e.wobbleAmp, isHeavy ? 0.42 : 0.24);
@@ -1045,6 +1282,11 @@ function killEnemy(e: WorldInstance) {
 
   game.kills++;
   if (game.intermission <= 0) game.waveKills++;
+  if (game.mode === 'battle') {
+    const g = e.isBoss ? (roomOf(game.wave) === ROOMS ? 50 : 25) : e.aiType === 'elite' ? 10 : e.aiType === 'swarm' ? 0 : 1;
+    game.gold += g;
+    if (g >= 10) addPopup(e.x, e.asset.worldHeight * e.scale + 0.9, e.z, `🪙 +${g}`, '#ffd166', 1.1);
+  }
   if (e.isBoss) {
     game.bossAlive = instances.some((x) => x.isBoss);
     hazards.length = 0;
@@ -1147,7 +1389,17 @@ function hurtPlayer() {
   }
 
   if (game.hp <= 0) {
-    endBattle('💥 シールド破損！ GAME OVER');
+    if (game.revives > 0) {
+      // タレント「天使の加護」：1度だけ全回復して復活、周りの敵を吹き飛ばす
+      game.revives--;
+      game.hp = game.maxHp;
+      game.invulnTimer = 3.0;
+      triggerScanWave(game.player.x, game.player.z, true, viewR * 1.3, 200, 14, 18);
+      showBanner('😇 天使の加護で復活！', 'シールド全回復＆周りの敵を吹き飛ばした', '#ffd166', 2.6);
+      sfx('win');
+    } else {
+      endBattle('💥 シールド破損！ GAME OVER');
+    }
   }
 }
 
@@ -1156,8 +1408,13 @@ function endBattle(title: string) {
   game.battleOver = true;
   sfx('gameover');
   $('res-title').textContent = title;
+  meta.gold += game.gold;
+  const newBest = game.wave > meta.best;
+  if (newBest) meta.best = game.wave;
+  saveMeta();
   $('res-detail').textContent =
-    `到達 WAVE：${game.wave}（Lv.${game.level}）\n` +
+    `到達ステージ：${stageLabel(game.wave)}（Lv.${game.level}）${newBest ? '　🏅 自己ベスト更新！' : ''}\n` +
+    `獲得ゴールド：🪙 ${game.gold}（所持 🪙 ${meta.gold.toLocaleString()}）→ タレント強化に使えます\n` +
     `スタック軽量化した3DGS数：${game.kills} 体\n` +
     `累計GPUメモリ削減量：-${(game.totalSavedBytes / 1048576).toFixed(1)} MB\n` +
     `最終スコア：${game.score.toLocaleString()} pt`;
@@ -1180,7 +1437,7 @@ function endBattle(title: string) {
   ranking.forEach((r, i) => {
     const row = document.createElement('div');
     row.className = 'rank-row' + (r === entry ? ' me' : '');
-    row.textContent = `${i + 1}. ${r.score.toLocaleString()} pt　WAVE ${r.wave}　${r.kills}体　${r.date}`;
+    row.textContent = `${i + 1}. ${r.score.toLocaleString()} pt　ステージ ${stageLabel(r.wave)}　${r.kills}体　${r.date}`;
     rankBox.appendChild(row);
   });
   $('battle-result').hidden = false;
@@ -1350,12 +1607,31 @@ function buildChoices(): UpgradeChoice[] {
   return choices;
 }
 
-function openUpgradeModal(source: 'level' | 'treasure' = 'level') {
+function openUpgradeModal(source: 'level' | 'treasure' | 'angel' | 'devil' = 'level') {
   game.pausedForModal = true;
-  sfx(source === 'treasure' ? 'chest' : 'levelup');
+  sfx(source === 'level' ? 'levelup' : 'chest');
   game.currentChoices = buildChoices();
-  $('upg-title').textContent = source === 'treasure' ? '🎁 宝箱を開けた！ スキルを1つ獲得' : `⬆️ LEVEL UP!（Lv.${game.level}） スキルを選択`;
+  $('upg-title').textContent =
+    source === 'treasure' ? '🎁 宝箱を開けた！ スキルを1つ獲得'
+    : source === 'angel' ? '😇 天使の贈り物：スキルを1つ獲得'
+    : source === 'devil' ? `😈 悪魔の力：スキルを獲得（あと ${game.pendingPicks + 1} つ）`
+    : `⬆️ LEVEL UP!（Lv.${game.level}） スキルを選択`;
+  renderUpgradeChoices();
+  $('upgrade-modal').hidden = false;
+}
 
+/** 引き直し：候補3つを出し直す（回数は出撃ごと。タレントで増える） */
+function rerollUpgrade() {
+  if (game.rerolls <= 0 || $('upgrade-modal').hidden) return;
+  game.rerolls--;
+  game.currentChoices = buildChoices();
+  renderUpgradeChoices();
+  sfx('pulse');
+}
+
+function renderUpgradeChoices() {
+  $('upg-reroll-n').textContent = String(game.rerolls);
+  $<HTMLButtonElement>('upg-reroll').disabled = game.rerolls <= 0;
   const box = $('upgrade-choices');
   box.innerHTML = '';
   game.currentChoices.forEach((u, idx) => {
@@ -1374,7 +1650,6 @@ function openUpgradeModal(source: 'level' | 'treasure' = 'level') {
     box.appendChild(btn);
   });
   renderSkillTree();
-  $('upgrade-modal').hidden = false;
 }
 
 /** レベルアップ画面の下に、スキルツリー全体（取得レベル・解放条件）を表示 */
@@ -1415,6 +1690,11 @@ function selectUpgrade(idx: number) {
     addPopup(game.player.x, 1.5, game.player.z, `${u.icon} ${u.title}!`, u.skill?.branch === 'evo' ? '#f472b6' : '#5ce1ff', 1.25);
   }
   updateSkillBar();
+  // 悪魔の取引：続けてもう1つ選ぶ
+  if (game.pendingPicks > 0) {
+    game.pendingPicks--;
+    openUpgradeModal('devil');
+  }
 }
 
 /** HUD下段：取得済みスキルのアイコン＆レベル */
@@ -1495,6 +1775,11 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'Digit1' || e.code === 'Numpad1') { selectUpgrade(0); return; }
     if (e.code === 'Digit2' || e.code === 'Numpad2') { selectUpgrade(1); return; }
     if (e.code === 'Digit3' || e.code === 'Numpad3') { selectUpgrade(2); return; }
+    if (e.code === 'KeyR') { rerollUpgrade(); return; }
+  }
+  if (!($('room-modal').hidden)) {
+    const m = /^(?:Digit|Numpad)([12])$/.exec(e.code);
+    if (m) { ($('room-choices').children[Number(m[1]) - 1] as HTMLButtonElement | undefined)?.click(); return; }
   }
   if (isTypingTarget(e.target) && e.code !== 'Space') return;
   if ((e.code === 'KeyP' || e.code === 'Escape' || (!e.code && (e.keyCode === 80 || e.keyCode === 27))) && !e.repeat) {
@@ -1994,6 +2279,8 @@ function setPlayMode(mode: PlayMode) {
   $('touch-controls').hidden = mode === 'diorama';
   $('upgrade-modal').hidden = true;
   $('battle-result').hidden = true;
+  $('room-modal').hidden = true;
+  $('meta-modal').hidden = true;
 
   if (mode === 'battle') {
     startBattle();
@@ -2011,6 +2298,11 @@ $('play-modes').querySelectorAll('button').forEach((b) => {
 });
 
 $('res-retry').onclick = () => startBattle();
+$('res-meta').onclick = () => openMetaModal();
+$('meta-close').onclick = () => { $('meta-modal').hidden = true; };
+$('meta-start').onclick = () => { $('meta-modal').hidden = true; if (game.mode === 'battle') startBattle(); else setPlayMode('battle'); };
+$<HTMLSelectElement>('meta-chapter').onchange = (e) => { meta.startCh = Number((e.target as HTMLSelectElement).value) || 1; saveMeta(); };
+$('upg-reroll').onclick = () => rerollUpgrade();
 $('res-sandbox').onclick = () => setPlayMode('sandbox');
 
 // ---- 画面数と表示方式 ----
@@ -2523,8 +2815,8 @@ function stepWorld(dt: number) {
   if (game.mode === 'battle' && !game.battleOver && p) {
     // ---- WAVE進行：ノルマ撃破 → クリア演出 → 次WAVE（3の倍数はボスWAVE） ----
     if (game.intermission > 0) {
-      game.intermission -= dt;
-      if (game.intermission <= 0) beginWave(game.wave + 1);
+      const pt = game.portal;
+      if (pt && Math.hypot(p.x - pt.x, p.z - pt.z) < 1.5 && p.y < 0.5) enterPortal();
     } else if (game.waveKills >= game.waveQuota && !game.bossAlive) {
       clearWave();
     }
@@ -3226,14 +3518,16 @@ function stepWorld(dt: number) {
 
 // ---------------- HUD更新 ＆ 2Dエフェクトオーバーレイ描画 ----------------
 function updateBattleHud(enemyUncompressedBytes: number) {
+  const st = stageLabel(game.wave);
   $('b-wave').textContent = game.bossAlive
-    ? `${game.wave} BOSS`
-    : game.intermission > 0 ? `${game.wave} CLEAR` : `${game.wave}（${Math.min(game.waveKills, game.waveQuota)}/${game.waveQuota}）`;
+    ? `${st} BOSS`
+    : game.intermission > 0 ? `${st} 🚪扉へ` : `${st}（${Math.min(game.waveKills, game.waveQuota)}/${game.waveQuota}）`;
+  $('b-gold').textContent = game.gold.toLocaleString();
   $('b-hp').textContent = '❤️'.repeat(Math.max(0, game.hp)) + '🖤'.repeat(Math.max(0, game.maxHp - game.hp));
   $('b-kills').textContent = String(game.kills);
   const t = Math.floor(game.survivalTime);
   $('b-time').textContent = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
-  $('b-stage').textContent = BIOMES[game.biome % BIOMES.length].name;
+  $('b-stage').textContent = `CH${chapterOf(game.wave)} ${BIOMES[game.biome % BIOMES.length].name}`;
   $('b-score').textContent = game.score.toLocaleString();
 
   const enemyMB = enemyUncompressedBytes / 1048576;
@@ -3338,6 +3632,16 @@ function drawFxOverlay(W: number, H: number, rendered: RenderedPane[], enemyLoad
     fxCtx.restore();
   }
   if (game.mode === 'battle') drawMinimap(dpr);
+  // 部屋移動の暗転（0.6秒で明ける）
+  if (game.mode === 'battle' && game.roomFadeAt > 0) {
+    const a = 1 - (performance.now() - game.roomFadeAt) / 600;
+    if (a > 0) {
+      fxCtx.save();
+      fxCtx.fillStyle = `rgba(0,0,0,${a.toFixed(3)})`;
+      fxCtx.fillRect(0, 0, fxCtx.canvas.width, fxCtx.canvas.height);
+      fxCtx.restore();
+    } else game.roomFadeAt = 0;
+  }
   // パネル境界線
   if (rendered.length > 1) {
     fxCtx.save();
@@ -3461,6 +3765,11 @@ function drawMinimap(dpr: number) {
     else if (item) dot(inst.x, inst.z, 2.6, item === 'heal' ? '#ff758f' : '#5ce1ff');
     else if (inst.isEnemy) dot(inst.x, inst.z, 1.6, 'rgba(255,110,130,0.9)');
   }
+  if (game.portal) {
+    const pc = PORTAL_INFO[game.portal.type].col;
+    const pulse = 3.5 + 1.5 * Math.sin(performance.now() * 0.008);
+    dot(game.portal.x, game.portal.z, pulse, `rgb(${pc})`);
+  }
   if (p) {
     ctx.save();
     const [qx, qy] = mp(p.x, p.z);
@@ -3553,6 +3862,61 @@ function drawWorldFx(W: number, H: number, renderCam: WorldCamera, dpr: number) 
     fxCtx.beginPath();
     fxCtx.moveTo(0, -r); fxCtx.lineTo(r * 0.6, 0); fxCtx.lineTo(0, r); fxCtx.lineTo(-r * 0.6, 0); fxCtx.closePath();
     fxCtx.fill(); fxCtx.stroke();
+    fxCtx.restore();
+  }
+
+  // 次の部屋への扉（光る渦と柱）
+  if (game.mode === 'battle' && game.portal) {
+    const pt = game.portal;
+    const info = PORTAL_INFO[pt.type];
+    const t = performance.now() * 0.003;
+    const [cx, cy] = world.project(pt.x, 0.02, pt.z, renderCam, W, H);
+    const R = 1.3 * renderCam.ppu;
+    const colH = 2.6 * renderCam.ppu;
+    fxCtx.save();
+    const g = fxCtx.createLinearGradient(cx, cy, cx, cy - colH);
+    g.addColorStop(0, `rgba(${info.col},0.5)`);
+    g.addColorStop(1, `rgba(${info.col},0)`);
+    fxCtx.fillStyle = g;
+    fxCtx.fillRect(cx - R * 0.75, cy - colH, R * 1.5, colH);
+    fxCtx.shadowColor = `rgb(${info.col})`;
+    fxCtx.shadowBlur = 14 * dpr;
+    for (let k = 0; k < 3; k++) {
+      const rr = R * (0.42 + 0.3 * k + 0.07 * Math.sin(t * 2 + k * 1.7));
+      fxCtx.strokeStyle = `rgba(${info.col},${0.95 - 0.25 * k})`;
+      fxCtx.lineWidth = (4 - k) * dpr;
+      fxCtx.beginPath();
+      fxCtx.ellipse(cx, cy, rr, rr * sp, t * (k % 2 ? -1 : 1), 0, Math.PI * 2);
+      fxCtx.stroke();
+    }
+    fxCtx.shadowBlur = 0;
+    fxCtx.textAlign = 'center';
+    fxCtx.font = `${Math.round(28 * dpr)}px sans-serif`;
+    fxCtx.fillText(info.icon, cx, cy - colH * 0.75 + Math.sin(t * 2) * 5 * dpr);
+    fxCtx.font = `bold ${Math.round(13 * dpr)}px sans-serif`;
+    fxCtx.lineWidth = 3 * dpr;
+    fxCtx.strokeStyle = 'rgba(0,0,0,0.85)';
+    fxCtx.strokeText(info.label, cx, cy + R * sp + 16 * dpr);
+    fxCtx.fillStyle = `rgb(${info.col})`;
+    fxCtx.fillText(info.label, cx, cy + R * sp + 16 * dpr);
+    // 画面外なら方向の矢印
+    const m = 30 * dpr;
+    if (!(cx > m && cx < W - m && cy > m && cy < H - m)) {
+      const ccx = W / 2, ccy = H / 2;
+      const ang = Math.atan2(cy - ccy, cx - ccx);
+      const k = Math.min((W / 2 - m) / Math.max(1e-3, Math.abs(Math.cos(ang))), (H / 2 - m) / Math.max(1e-3, Math.abs(Math.sin(ang))));
+      fxCtx.translate(ccx + Math.cos(ang) * k, ccy + Math.sin(ang) * k);
+      fxCtx.rotate(ang);
+      fxCtx.fillStyle = `rgb(${info.col})`;
+      fxCtx.strokeStyle = 'rgba(0,0,0,0.8)';
+      fxCtx.lineWidth = 2 * dpr;
+      fxCtx.beginPath();
+      fxCtx.moveTo(14 * dpr, 0); fxCtx.lineTo(-9 * dpr, -10 * dpr); fxCtx.lineTo(-9 * dpr, 10 * dpr); fxCtx.closePath();
+      fxCtx.fill(); fxCtx.stroke();
+      fxCtx.rotate(-ang);
+      fxCtx.font = `${Math.round(16 * dpr)}px sans-serif`;
+      fxCtx.fillText(info.icon, -Math.cos(ang) * 22 * dpr, -Math.sin(ang) * 22 * dpr + 6 * dpr);
+    }
     fxCtx.restore();
   }
 
@@ -4033,3 +4397,10 @@ function loop() {
   setPlayMode('battle');
   requestAnimationFrame(loop);
 })();
+
+// 開発サーバー（npm run dev）のときだけ、動作確認用に内部状態を触れるようにする（本番ビルドには入らない）
+if (import.meta.env.DEV) {
+  Object.assign(window as unknown as Record<string, unknown>, {
+    __dbg: { game, meta, instances, clearWave, enterPortal, beginWave, openMetaModal, hurtPlayer, endBattle, killEnemy },
+  });
+}
