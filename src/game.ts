@@ -176,6 +176,8 @@ interface ActiveWave extends ScanWave {
   /** バトルモード時のダメージ量（0なら見た目＆変換専用） */
   damage: number;
   knockback: number;
+  /** 変換先のスタック方式（'gstack' または 'stack'） */
+  targetStyle?: 'gstack' | 'stack';
 }
 
 interface UpgradeDef {
@@ -225,6 +227,7 @@ const BOSS_NAMES: Record<string, string> = {
 const game = {
   mode: 'battle' as PlayMode,
   theme: 'auto' as PaletteMode,
+  targetStyle: 'stack' as 'gstack' | 'stack',
   explodeMul: 1.0,
   outline: true,
   selectedProp: 'house',
@@ -308,6 +311,7 @@ function makeInstance(kind: string, x: number, z: number, heading = 0, morph = 0
     scale,
     morph,
     morphTarget: morph,
+    targetStyle: game.targetStyle,
     hitFlash: 0,
     ringColor: null,
     leanX: 0, leanZ: 0, velLeanX: 0, velLeanZ: 0,
@@ -364,9 +368,12 @@ function spawnParticles(x: number, y: number, z: number, count: number, color: [
 
 function triggerScanWave(
   x: number, z: number, toPixel = true, maxRadius = ISLAND_RADIUS * 2.1,
-  damage = 0, knockback = 0, speed = 10.5,
+  damage = 0, knockback = 0, speed = 10.5, targetStyle?: 'gstack' | 'stack',
 ) {
-  waves.push({ x, z, radius: 0.25, maxRadius, speed, toPixel, hitIds: new Set(), damage, knockback });
+  waves.push({
+    x, z, radius: 0.25, maxRadius, speed, toPixel, hitIds: new Set(), damage, knockback,
+    targetStyle: targetStyle ?? game.targetStyle,
+  });
 }
 
 // ---------------- 3つのモード初期化 ----------------
@@ -417,7 +424,7 @@ function startBattle() {
     spawnEnemy((i / 6) * Math.PI * 2 + 0.3);
   }
   updateBattleHud(0);
-  toast('⚔️ VRAM防衛バトル開始！Shiftドリフト体当たりやSpace超スキャン波で野生の3DGSをドット絵に軽量化しよう！', false, 6000);
+  toast('⚔️ VRAM防衛バトル開始！Shiftドリフト体当たりやSpace超スキャン波で野生の3DGSをスタック軽量化しよう！', false, 6000);
 }
 
 function populateSandbox(count = 24, all3dgs = true) {
@@ -499,7 +506,7 @@ function spawnEnemy(forceAngle?: number, asBoss = false) {
     game.shakeAmp = Math.max(game.shakeAmp, 0.32);
     spawnParticles(x, 0.6, z, 24, [1.0, 0.35, 0.45], 3.8);
     addPopup(x, 2.4, z, BOSS_NAMES[kind] ?? '⚠️ 巨大3DGSボス出現！', '#ff6b7a', 1.35);
-    toast(`${BOSS_NAMES[kind] ?? '巨大3DGSボス'} が出現！体当たりと超スキャン波でドット絵に削り切れ！`, false, 4800);
+    toast(`${BOSS_NAMES[kind] ?? '巨大3DGSボス'} が出現！体当たりと超スキャン波でスタック軽量化し切れ！`, false, 4800);
     return;
   }
 
@@ -655,7 +662,7 @@ function endBattle(title: string) {
   $('res-title').textContent = title;
   $('res-detail').textContent =
     `到達 WAVE：${game.wave}（Lv.${game.level}）\n` +
-    `ドット絵に軽量化した3DGS数：${game.kills} 体\n` +
+    `スタック軽量化した3DGS数：${game.kills} 体\n` +
     `累計GPUメモリ削減量：-${(game.totalSavedBytes / 1048576).toFixed(1)} MB\n` +
     `最終スコア：${game.score.toLocaleString()} pt`;
   $('battle-result').hidden = false;
@@ -674,7 +681,7 @@ const UPGRADE_POOL: UpgradeDef[] = [
     id: 'sat',
     icon: '🛸',
     title: '自動スキャン衛星 +1',
-    desc: '自機の周囲を回転して3DGSを自動ドット化する衛星を追加',
+    desc: '自機の周囲を回転して3DGSを自動スタック軽量化する衛星を追加',
     apply: () => { game.satelliteCount++; syncSatellites(); },
   },
   {
@@ -1035,13 +1042,37 @@ $('sb-add10').onclick = () => {
 $('sb-all-3dgs').onclick = () => {
   triggerScanWave(0, 0, false, ISLAND_RADIUS * 2.2, 0, 0, 13);
   sfx('pulse');
-  toast('🌫️ 全オブジェクトを生の3DGSへ戻します（左上の実効GPUメモリ増加に注目！）');
+  toast('🌫️ ① 元の3DGSへ戻します（毎フレーム3Dソート・メモリ最大）');
+};
+
+$('sb-all-gstack').onclick = () => {
+  game.targetStyle = 'gstack';
+  $<HTMLSelectElement>('stack-style-select').value = 'gstack';
+  if (game.player) game.player.targetStyle = 'gstack';
+  triggerScanWave(0, 0, true, ISLAND_RADIUS * 2.2, 0, 0, 13, 'gstack');
+  sfx('pulse');
+  toast('🌀 ② ガウシアン・スタックへ変換！（ドット化せず滑らかなまま事前ソート＆メモリ約38%削減）');
 };
 
 $('sb-all-pixel').onclick = () => {
-  triggerScanWave(0, 0, true, ISLAND_RADIUS * 2.2, 0, 0, 13);
+  game.targetStyle = 'stack';
+  $<HTMLSelectElement>('stack-style-select').value = 'stack';
+  if (game.player) game.player.targetStyle = 'stack';
+  triggerScanWave(0, 0, true, ISLAND_RADIUS * 2.2, 0, 0, 13, 'stack');
   sfx('nova');
-  toast('⚡ 全オブジェクトをドット絵スプライトスタックへ一斉軽量化！（メモリ約90%削減！）');
+  toast('🧱 ③ スプライトスタックへ変換！（画像スライス焼き込みでメモリ約85〜90%削減！）');
+};
+
+$<HTMLSelectElement>('stack-style-select').onchange = (e) => {
+  const st = (e.target as HTMLSelectElement).value as 'gstack' | 'stack';
+  game.targetStyle = st;
+  for (const inst of instances) {
+    inst.targetStyle = st;
+  }
+  sfx('convert');
+  toast(st === 'gstack'
+    ? '🌀 変換方式を「ガウシアン・スタック（滑らか・ドット化なし）」に切り替えました'
+    : '🧱 変換方式を「スプライトスタック（画像スライス・超軽量）」に切り替えました');
 };
 
 $('sb-reset').onclick = () => {
@@ -1682,7 +1713,11 @@ function stepWorld(dt: number) {
           damageEnemy(inst, w.damage, nx * w.knockback, nz * w.knockback);
         } else if (!inst.isEnemy) {
           const target = w.toPixel ? 1 : 0;
-          if (inst.morphTarget !== target) {
+          const nextStyle = w.targetStyle ?? game.targetStyle;
+          const styleChanged = w.toPixel && inst.targetStyle !== nextStyle;
+          if (w.toPixel) inst.targetStyle = nextStyle;
+          if (inst.morphTarget !== target || styleChanged) {
+            if (styleChanged && inst.morph >= 0.95) inst.morph = 0.05;
             inst.morphTarget = target;
             inst.squash = 1.22;
             spawnParticles(inst.x, inst.asset.worldHeight * 0.4, inst.z, 7,
@@ -1751,18 +1786,21 @@ function updatePerfHud(dt: number, stats: WorldRenderStats) {
 
   const gpuStr = stats.gpuMs !== null ? `${stats.gpuMs.toFixed(2)} ms` : (stats.gpuSupported ? '計測中' : 'N/A');
   $('m-fps').textContent = `${fps.toFixed(0)} fps / ${gpuStr}`;
-  $('m-counts').textContent = `3DGS ${stats.count3dgs} / ドット ${stats.countPixel}`;
+  $('m-counts').textContent = `3D ${stats.count3dgs} / GS ${stats.countGStack} / SP ${stats.countSprite}`;
   $('m-gauss').textContent = `${stats.activeGaussians.toLocaleString()} 個`;
   $('m-quads').textContent = `${stats.activeQuads.toLocaleString()} 枚`;
 
   const nowMB = stats.activeVramBytes / 1048576;
   const rawMB = stats.all3dgsVramBytes / 1048576;
+  const gsMB = stats.allGStackVramBytes / 1048576;
+  const spMB = stats.allPixelVramBytes / 1048576;
   const savedRatio = rawMB > 0.01 ? Math.max(0, 1 - nowMB / rawMB) : 0;
   const barRatio = rawMB > 0.01 ? Math.min(100, (nowMB / rawMB) * 100) : 0;
 
   $('m-vram-now').textContent = `${nowMB.toFixed(2)} MB`;
   $('m-vram-raw').textContent = `全3DGS換算: ${rawMB.toFixed(2)} MB`;
   $('m-vram-saved').textContent = `-${(rawMB - nowMB).toFixed(1)} MB (-${Math.round(savedRatio * 100)}%)`;
+  $('m-vram-tiers').textContent = `Gスタック換算: ${gsMB.toFixed(1)} MB / スプライト換算: ${spMB.toFixed(1)} MB`;
 
   const bar = $('m-vram-bar');
   bar.style.width = `${Math.max(4, barRatio).toFixed(1)}%`;
@@ -1799,7 +1837,7 @@ function drawFxOverlay(W: number, H: number, renderCam: WorldCamera, enemyLoadRa
       fxCtx.fillStyle = '#ff5c6c';
       fxCtx.strokeStyle = 'rgba(0,0,0,0.85)';
       fxCtx.lineWidth = 5 * dpr;
-      const warn = `⚠️ VRAMパンクまで ${(3.0 - game.overloadGrace).toFixed(1)} 秒！ Spaceでドット化せよ！`;
+      const warn = `⚠️ VRAMパンクまで ${(3.0 - game.overloadGrace).toFixed(1)} 秒！ Spaceでスタック軽量化せよ！`;
       fxCtx.strokeText(warn, W / 2, H * 0.24);
       fxCtx.fillText(warn, W / 2, H * 0.24);
       fxCtx.restore();
@@ -1840,7 +1878,7 @@ function drawFxOverlay(W: number, H: number, renderCam: WorldCamera, enemyLoadRa
     fxCtx.lineWidth = 3.5 * dpr;
     fxCtx.strokeStyle = 'rgba(0,0,0,0.85)';
     fxCtx.fillStyle = '#ffd166';
-    const label = `${BOSS_NAMES[inst.kind] ?? 'BOSS'}（ドット化 ${pixPct}%）`;
+    const label = `${BOSS_NAMES[inst.kind] ?? 'BOSS'}（スタック化 ${pixPct}%）`;
     fxCtx.strokeText(label, sx, y0 - 5 * dpr);
     fxCtx.fillText(label, sx, y0 - 5 * dpr);
     fxCtx.restore();
@@ -1967,11 +2005,14 @@ async function recordShowcaseLoop() {
       ctx.lineWidth = 7;
       ctx.strokeStyle = 'rgba(0,0,0,0.8)';
       ctx.fillStyle = '#ffffff';
+      const targetLabel = game.targetStyle === 'gstack'
+        ? 'ガウシアン・スタック（滑らか＆事前ソート）'
+        : '2.5D スプライトスタック（超軽量画像スライス）';
       const caption = t < 1.2 || t > 7.2
         ? '実物3DGSスキャン群の箱庭'
         : t < 2.6
-        ? '⚡ 次元スキャン波で輪切りドット化！'
-        : '2.5D スプライトスタックへ超軽量化！';
+        ? '⚡ スキャン波で輪切りスタック化！'
+        : targetLabel;
       ctx.strokeText(caption, W / 2, 52);
       ctx.fillText(caption, W / 2, 52);
 

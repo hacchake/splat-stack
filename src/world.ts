@@ -34,21 +34,26 @@ export interface WorldAsset {
   pixelGpuBytes: number;
 }
 
+export type StackStyle = 'raw3dgs' | 'gstack' | 'stack';
+
 export interface WorldRenderStats {
   gpuMs: number | null;
   gpuSupported: boolean;
-  /** 現在の状態での実効VRAM使用量（各オブジェクトの3DGS部分＋ドット絵部分の合計） */
+  /** 現在の状態での実効VRAM使用量（3DGS・ガウシアンスタック・スプライトスタックの合計） */
   activeVramBytes: number;
   /** もし全オブジェクトが元の3DGSのままだった場合のVRAM量 */
   all3dgsVramBytes: number;
-  /** もし全オブジェクトがドット絵スタックだった場合のVRAM量 */
+  /** もし全オブジェクトがガウシアン・スタックだった場合のVRAM量 */
+  allGStackVramBytes: number;
+  /** もし全オブジェクトがスプライトスタックだった場合のVRAM量 */
   allPixelVramBytes: number;
   /** アセット共有込みで実際にGPUへ確保しているテクスチャ＋バッファ総量 */
   allocatedGpuBytes: number;
   activeGaussians: number;
   activeQuads: number;
   count3dgs: number;
-  countPixel: number;
+  countGStack: number;
+  countSprite: number;
 }
 
 export interface WorldInstance {
@@ -60,9 +65,11 @@ export interface WorldInstance {
   z: number;
   heading: number;
   scale: number;
-  /** 0 = 実物3DGS（ガウシアン）, 1 = ドット絵スタック, 0〜1 = 変身中 */
+  /** 0 = 元の3DGS, 1 = スタック変換完了（targetStyle の方式） */
   morph: number;
   morphTarget: number;
+  /** 変換後のスタック方式：'gstack'（ガウシアン・スタック＝滑らか）または 'stack'（スプライトスタック＝画像スライス） */
+  targetStyle?: 'gstack' | 'stack';
   /** 被弾・体当たり時の白フラッシュ 0〜1 */
   hitFlash?: number;
   /** 敵リング色（指定があれば足元にサークルを描く） */
@@ -599,11 +606,13 @@ export class WorldRenderer {
 
     let activeVramBytes = 0;
     let all3dgsVramBytes = 0;
+    let allGStackVramBytes = 0;
     let allPixelVramBytes = 0;
     let activeGaussians = 0;
     let activeQuads = 0;
     let count3dgs = 0;
-    let countPixel = 0;
+    let countGStack = 0;
+    let countSprite = 0;
     const seenAssets = new Set<WorldAsset>();
 
     for (const inst of sorted) {
@@ -613,16 +622,25 @@ export class WorldRenderer {
 
       const a = inst.asset;
       seenAssets.add(a);
-      // ボスなどの巨大スケール時は高密度スキャン相当としてスケール倍率を加味
       const densityMul = inst.isBoss ? 2.5 : 1.0;
       const b3d = a.splatGpuBytes * densityMul;
+      const bGs = a.gstackGpuBytes * (inst.isBoss ? 1.8 : 1.0);
       const bPx = a.pixelGpuBytes;
       all3dgsVramBytes += b3d;
+      allGStackVramBytes += bGs;
       allPixelVramBytes += bPx;
+
       const m = Math.max(0, Math.min(1, inst.morph));
-      activeVramBytes += b3d * (1 - m) + bPx * m;
-      if (m >= 0.99) countPixel++;
-      else count3dgs++;
+      const isGStack = inst.targetStyle === 'gstack';
+      const targetBytes = isGStack ? bGs : bPx;
+      activeVramBytes += b3d * (1 - m) + targetBytes * m;
+
+      if (m >= 0.99) {
+        if (isGStack) countGStack++;
+        else countSprite++;
+      } else {
+        count3dgs++;
+      }
     }
 
     // 5) ドット煙・キラキラ粒子
@@ -639,12 +657,14 @@ export class WorldRenderer {
       gpuSupported: this.gpuTimer.supported,
       activeVramBytes,
       all3dgsVramBytes,
+      allGStackVramBytes,
       allPixelVramBytes,
       allocatedGpuBytes,
       activeGaussians,
       activeQuads,
       count3dgs,
-      countPixel,
+      countGStack,
+      countSprite,
     };
   }
 
@@ -844,9 +864,10 @@ export class WorldRenderer {
     const gapPx = layerWorld * Math.cos(cam.pitch) * cam.ppu;
     const sub = explodeMul > 1.15 ? 1 : Math.max(1, Math.min(8, Math.ceil(gapPx)));
     const localYaw = cam.yaw + inst.heading;
+    const isGStackMode = inst.targetStyle === 'gstack';
 
-    // 1) ドット絵になった層（0 .. k-1）
-    if (k > 0) {
+    // 1) スプライトスタック（画像スライス）になった層（targetStyle === 'stack' のときのみ 0 .. k-1）
+    if (!isGStackMode && k > 0) {
       gl.useProgram(this.stackProg);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, a.tex);
@@ -891,8 +912,9 @@ export class WorldRenderer {
       gl.bindVertexArray(null);
     }
 
-    // 2) まだ実物3DGS（ガウシアン）のままの層（k .. N-1）
-    if (k < N && a.gs.count > 0) {
+    // 2) ガウシアン描画（ガウシアン・スタック時は全層 0..N-1、スプライトスタック時は未変換の k..N-1）
+    const gsStartLayer = isGStackMode ? 0 : k;
+    if (gsStartLayer < N && a.gs.count > 0) {
       const gs = a.gs;
       const scaleWorld = (a.worldWidth * inst.scale) / gs.region.width;
       const dir = GaussianStackRenderer.dirFor(localYaw);
@@ -924,7 +946,7 @@ export class WorldRenderer {
 
       const dirBase = dir * gs.count;
       for (let g = 0; g < gs.groupLayer.length; g++) {
-        if (gs.groupLayer[g] < k) continue;
+        if (gs.groupLayer[g] < gsStartLayer) continue;
         const start = gs.groups[g], cnt = gs.groups[g + 1] - start;
         if (cnt <= 0) continue;
         gl.uniform1ui(this.gu.u_base, start);
