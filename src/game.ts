@@ -2305,7 +2305,8 @@ window.addEventListener('drop', (e) => {
 
 // ---------------- バトル＆箱庭の物理シミュレーション ----------------
 function stepWorld(dt: number) {
-  if (game.pausedForModal) return;
+  // 一時停止中（スキル選択など）は画面揺れも止める（揺れたまま固まると酔う）
+  if (game.pausedForModal) { game.shakeAmp = 0; return; }
 
   if (game.hitstop > 0) {
     game.hitstop = Math.max(0, game.hitstop - dt);
