@@ -3,10 +3,10 @@ import type { BakeRaw } from './baker';
 import { ENDESGA32, GAMEBOY, NES, PICO8, SWEETIE16, nearest, type RGB } from './palettes';
 
 export type OutputMode = 'soft' | 'pixel';
-export type PaletteMode = 'auto' | 'gb' | 'nes' | 'pico8' | 'sweetie16' | 'endesga32' | 'custom' | 'keep';
+export type PaletteMode = 'auto' | 'auto256' | 'full' | 'gb' | 'nes' | 'pico8' | 'sweetie16' | 'endesga32' | 'custom' | 'keep';
 
 export interface PixelOptions {
-  /** 色数（4〜64） */
+  /** 色数（4〜256） */
   colors: number;
   /** これ以上の不透明度なら「ある」とみなす（0〜1） */
   alphaThreshold: number;
@@ -73,7 +73,7 @@ export function finish(raw: BakeRaw, mode: OutputMode, opt: PixelOptions): Finis
   });
   // 2) 全層共通のパレットを決める（層ごとに色がばらつかないように）
   let palette: RGB[] | null;
-  if (opt.palette === 'keep') {
+  if (opt.palette === 'keep' || opt.palette === 'full') {
     // 元の色のまま（スプライトスタック素材から読み込んだドット絵を、そのまま使うとき）
     palette = null;
     for (const o of layers) for (let i = 0; i < o.length; i += 4) if (!o[i + 3]) o[i] = o[i + 1] = o[i + 2] = 0;
@@ -177,7 +177,7 @@ export function medianCut(layers: Uint8ClampedArray[], k: number): [number, numb
     for (let i = 0; i < o.length; i += 4)
       if (o[i + 3] && (c++ % step) === 0) cols.push(o[i], o[i + 1], o[i + 2]);
   const n = cols.length / 3;
-  type Box = { idx: Uint32Array };
+  type Box = { idx: Uint32Array; r?: { ch: number; w: number } };
   const all = new Uint32Array(n);
   for (let i = 0; i < n; i++) all[i] = i;
   let boxes: Box[] = [{ idx: all }];
@@ -197,7 +197,7 @@ export function medianCut(layers: Uint8ClampedArray[], k: number): [number, numb
     let bi = -1, bestScore = 0, bestCh = 0;
     boxes.forEach((b, i) => {
       if (b.idx.length < 2) return;
-      const r = range(b);
+      const r = b.r ?? (b.r = range(b));
       const score = r.w * Math.sqrt(b.idx.length);
       if (score > bestScore) { bestScore = score; bi = i; bestCh = r.ch; }
     });

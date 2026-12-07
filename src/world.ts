@@ -529,7 +529,7 @@ export class WorldRenderer {
   }
 
   finishWithPalette(raw: BakeRaw, palette: PaletteMode): Finished {
-    const colors = palette === 'gb' ? 4 : palette === 'nes' ? 12 : palette === 'endesga32' ? 32 : 16;
+    const colors = palette === 'gb' ? 4 : palette === 'nes' ? 12 : palette === 'endesga32' ? 32 : palette === 'auto256' ? 256 : 16;
     return finish(raw, 'pixel', {
       colors, alphaThreshold: 0.45, outline: false, outlineColor: [24, 20, 34],
       fillInside: true, palette, dither: false,
