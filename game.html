@@ -11,9 +11,9 @@
   <meta property="og:url" content="https://hacchake.github.io/splat-stack/game.html" />
   <meta name="twitter:card" content="summary" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Cpolygon points='32,48 54,37 32,26 10,37' fill='%236fd3ff' opacity='0.55'/%3E%3Cpolygon points='32,40 54,29 32,18 10,29' fill='%236fd3ff' opacity='0.85'/%3E%3Cpolygon points='32,32 54,21 32,10 10,21' fill='%23ffb547'/%3E%3C/svg%3E" />
-  <script type="module" crossorigin src="./assets/game-Sc4vZOhT.js"></script>
+  <script type="module" crossorigin src="./assets/game-jMrIiJXD.js"></script>
   <link rel="modulepreload" crossorigin href="./assets/preload-helper-JJQBqcFO.js">
-  <link rel="stylesheet" crossorigin href="./assets/game-B4_u93ke.css">
+  <link rel="stylesheet" crossorigin href="./assets/game-Ch6iOxGH.css">
 </head>
 <body>
   <div id="game-app">
@@ -138,6 +138,14 @@
     <!-- 右側クイックパネル -->
     <aside id="quick-box">
       <div class="mini-slider">
+        <span>画面の比較表示 <kbd>V</kbd></span>
+        <select id="view-mode-select" title="同じ場面を方式違いで並べて表示します">
+          <option value="single" selected>🖥️ 通常表示</option>
+          <option value="split2">↔️ 左右比較（元の3DGS ⇔ 変換後）</option>
+          <option value="split3">▥ 3分割（3DGS / Gスタック / スプライト）</option>
+        </select>
+      </div>
+      <div class="mini-slider">
         <span>変換後のスタック方式</span>
         <select id="stack-style-select" title="ガウシアン・スタック（滑らかなガウシアンのまま輪切り）か、スプライトスタック（画像スライスで超軽量）かを選びます">
           <option value="stack" selected>🧱 スプライトスタック（超軽量）</option>
@@ -169,6 +177,7 @@
       <div class="card">
         <h2 id="res-title">💥 MEMORY OVERFLOW!</h2>
         <p id="res-detail"></p>
+        <div id="res-rank" class="rank-box"></div>
         <div class="btns">
           <button id="res-retry" class="primary">⚔️ もう一度出撃する</button>
           <button id="res-sandbox">📊 性能比較モードを見る</button>
