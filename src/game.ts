@@ -1348,6 +1348,8 @@ window.addEventListener('keydown', (e) => {
   }
   const k = e.key.toLowerCase();
   keys.add(k);
+  // 移動キーを押したらマウス追従を止める（マウスを動かすと再開）
+  if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) mouse.steer = false;
   if (e.code === 'Space' && !game.recording && !game.pausedForModal) {
     e.preventDefault();
     firePlayerScanWave();
@@ -1626,6 +1628,44 @@ window.addEventListener('pointerup', () => {
   if (boostHeld) { boostHeld = false; releaseDriftBurst(); }
 });
 
+// ---- マウス操作（バトル中）：カーソルの方へ走る／左クリック＝ジャンプ・空中プレス／右クリック長押し＝ドリフト ----
+const mouse = { x: 0, y: 0, inside: false, steer: false };
+/** バトル中のマウス：左右クリックはアクション、カメラ回転は中ボタンドラッグ */
+const mouseBattle = (e: MouseEvent) =>
+  game.mode === 'battle' && (!(e instanceof PointerEvent) || e.pointerType === 'mouse');
+{
+  const setPos = (e: MouseEvent) => {
+    const r = canvas.getBoundingClientRect();
+    mouse.x = e.clientX - r.left;
+    mouse.y = e.clientY - r.top;
+  };
+  canvas.addEventListener('mousemove', (e) => {
+    setPos(e);
+    mouse.inside = true;
+    if (Math.abs(e.movementX) + Math.abs(e.movementY) > 0) mouse.steer = true;
+  });
+  canvas.addEventListener('mouseenter', (e) => { setPos(e); mouse.inside = true; });
+  canvas.addEventListener('mouseleave', () => { mouse.inside = false; });
+  canvas.addEventListener('mousedown', (e) => {
+    if (!mouseBattle(e) || game.recording || game.pausedForModal || game.battleOver) return;
+    setPos(e);
+    mouse.steer = true;
+    if (e.button === 0) {
+      jumpOrSlamPlayer();
+    } else if (e.button === 2) {
+      boostHeld = true;
+    } else if (e.button === 1) {
+      e.preventDefault(); // 中ボタンの自動スクロールを止める
+    }
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 2 && boostHeld) {
+      boostHeld = false;
+      releaseDriftBurst();
+    }
+  });
+}
+
 // キャンバス上のドラッグ（カメラ回転・ピンチズーム・ジオラマ配置クリック）
 {
   const ptrs = new Map<number, { x: number; y: number }>();
@@ -1634,6 +1674,8 @@ window.addEventListener('pointerup', () => {
 
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('pointerdown', (e) => {
+    // バトル中のマウスは左右クリックがアクションなので、視点回転は中ボタンドラッグだけ
+    if (mouseBattle(e) && e.button !== 1) return;
     canvas.setPointerCapture(e.pointerId);
     ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (ptrs.size === 1) dragStart = { x: e.clientX, y: e.clientY, moved: false };
@@ -2072,12 +2114,26 @@ function stepWorld(dt: number) {
       if (keys.has('d') || keys.has('arrowright')) ix += 1;
       if (keys.has('w') || keys.has('arrowup')) iy -= 1;
       if (keys.has('s') || keys.has('arrowdown')) iy += 1;
-      const il = Math.hypot(ix, iy);
+      let il = Math.hypot(ix, iy);
       if (il > 1) { ix /= il; iy /= il; }
 
       const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
-      const wx = ix * cy + iy * sy;
-      const wz = -ix * sy + iy * cy;
+      let wx = ix * cy + iy * sy;
+      let wz = -ix * sy + iy * cy;
+
+      // マウス操作：キー・スティック入力がないときは、カーソルの方へ走る（自機の近くで止まる）
+      if (il < 0.05 && mouse.steer && mouse.inside && game.mode === 'battle' && game.viewMode === 'single') {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const [tx, tz] = world.unprojectGround(mouse.x * dpr, mouse.y * dpr, cam, canvas.width, canvas.height);
+        const dx = tx - p.x, dz = tz - p.z;
+        const d = Math.hypot(dx, dz);
+        const mag = Math.max(0, Math.min(1, (d - 0.7) / 2.2));
+        if (mag > 0) {
+          wx = (dx / d) * mag;
+          wz = (dz / d) * mag;
+          il = mag;
+        }
+      }
       const maxSpeed = (boosting ? 8.8 : 5.7) * game.speedMul;
       const accel = il > 0.05 ? (boosting ? 15 : 19) : 9.5;
       game.vx += (wx * maxSpeed - game.vx) * Math.min(1, accel * dt);
