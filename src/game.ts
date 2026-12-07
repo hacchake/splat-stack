@@ -316,7 +316,7 @@ const TALENTS: TalentDef[] = [
   { id: 'power', icon: '⚔️', title: 'スキャン出力', max: 5, base: 50, desc: (l) => `敵に与えるダメージ +${l * 8}%` },
   { id: 'exp', icon: '📚', title: '学習効率', max: 5, base: 40, desc: (l) => `獲得経験値 +${l * 10}%` },
   { id: 'nova', icon: '🔋', title: '予備バッテリー', max: 4, base: 40, desc: (l) => `開幕の超スキャン波ゲージ +${l * 10}%` },
-  { id: 'magnet', icon: '🧲', title: '吸引コイル', max: 3, base: 40, desc: (l) => `スターを引き寄せる範囲 +${l * 15}%` },
+  { id: 'magnet', icon: '🧲', title: '吸引コイル', max: 3, base: 40, desc: (l) => `コインを引き寄せる範囲 +${l * 15}%` },
   { id: 'reroll', icon: '🎲', title: '引き直し券', max: 2, base: 120, desc: (l) => `スキル候補の引き直し +${l} 回（出撃ごと）` },
   { id: 'revive', icon: '😇', title: '天使の加護', max: 1, base: 300, desc: () => 'シールドが尽きても1度だけ全回復して復活' },
 ];
@@ -541,6 +541,8 @@ const game = {
   roomStart: { t: 0, kills: 0, gold: 0, score: 0, stars: 0, hits: 0 },
   roomClearT: 0,
   starsGot: 0,
+  /** 無敵スターの残り時間 */
+  starTimer: 0,
   hitsTaken: 0,
   gold: 0,
   rerolls: 1,
@@ -642,7 +644,7 @@ function spawnParticles(x: number, y: number, z: number, count: number, color: [
   }
 }
 
-/** 金貨：拾うとゴールド（スターは EXP、金貨はゴールドと見た目で分ける） */
+/** 金貨：拾うとゴールドと EXP（改造費）が両方たまる。ゴールドを払っても EXP は減らない */
 function dropCoin(x: number, z: number, value: number) {
   const kind = assets.i_coin ? 'i_coin' : 'star';
   const c = makeInstance(kind, clampField(x), clampField(z), Math.random() * 6.28, 1, value >= 5 ? 1.25 : 1.0);
@@ -651,21 +653,12 @@ function dropCoin(x: number, z: number, value: number) {
   c.squash = 1.35;
 }
 
-function dropStar(x: number, z: number) {
-  if (game.mode !== 'battle') {
-    x = Math.max(-ISLAND_RADIUS + 1, Math.min(ISLAND_RADIUS - 1, x));
-    z = Math.max(-ISLAND_RADIUS + 1, Math.min(ISLAND_RADIUS - 1, z));
-  }
-  const st = makeInstance('star', x, z, Math.random() * 6.28, 1, 0.78);
-  st.isStar = true;
-  st.squash = 1.35;
-}
-
 // ---------------- 回復・全回収アイテム ----------------
-type ItemKind = 'heal' | 'magnet';
+type ItemKind = 'heal' | 'magnet' | 'star';
 const ITEM_INFO: Record<ItemKind, { kind: string; scale: number; ring: [number, number, number, number]; icon: string }> = {
   heal: { kind: 'i_heart', scale: 1.0, ring: [1.0, 0.36, 0.55, 0.95], icon: '❤️' },
   magnet: { kind: 'i_magnet', scale: 1.0, ring: [0.36, 0.9, 1.0, 0.95], icon: '🧲' },
+  star: { kind: 'star', scale: 1.45, ring: [1.0, 0.85, 0.2, 0.95], icon: '⭐' },
 };
 
 function dropItem(item: ItemKind, x: number, z: number) {
@@ -681,17 +674,19 @@ function dropItem(item: ItemKind, x: number, z: number) {
 /** 低確率でアイテムを落とす（mul：確率の倍率。体力が減っているほど回復が出やすい） */
 function rollItemDrop(x: number, z: number, mul: number) {
   if (game.mode !== 'battle') return;
-  let heals = 0, magnets = 0;
+  let heals = 0, magnets = 0, stars = 0;
   for (const o of instances) {
     const it = (o as any).item as ItemKind | undefined;
     if (it === 'heal') heals++;
     else if (it === 'magnet') magnets++;
+    else if (it === 'star') stars++;
   }
   const luck = 1 + 0.25 * lv('luck');
   const lowHp = game.hp <= Math.ceil(game.maxHp / 2) ? 1.6 : 1;
   // ハートは控えめに（以前の約1/3）。フィールドに同時に1個まで
   if (heals < 1 && Math.random() < 0.004 * mul * luck * lowHp) dropItem('heal', x, z);
   else if (magnets < 2 && Math.random() < 0.006 * mul * luck) dropItem('magnet', x, z);
+  else if (stars < 1 && game.starTimer <= 0 && Math.random() < 0.0035 * mul * luck) dropItem('star', x, z);
 }
 
 function pickupItem(item: ItemKind, o: WorldInstance) {
@@ -708,8 +703,16 @@ function pickupItem(item: ItemKind, o: WorldInstance) {
     }
     sfx('levelup');
     spawnParticles(o.x, 0.5, o.z, 18, [1.0, 0.4, 0.6], 2.6);
+  } else if (item === 'star') {
+    // 無敵スター：しばらく無敵＆触れた敵を体当たりで粉砕、移動も速くなる。超スキャン波ゲージも回復
+    game.starTimer = 7;
+    game.nova = Math.min(100, game.nova + 30);
+    sfx('win');
+    game.shakeAmp = Math.max(game.shakeAmp, 0.14);
+    spawnParticles(o.x, 0.6, o.z, 30, [1.0, 0.9, 0.3], 3.6);
+    addPopup(p.x, 1.7, p.z, '⭐ 無敵スター！ 7秒', '#ffd166', 1.3);
   } else {
-    // 全回収：フィールド上のスター（経験値）をすべて自機へ吸い寄せる
+    // 全回収：フィールド上の金貨をすべて自機へ吸い寄せる
     let n = 0;
     for (const s of instances) {
       if (s.isStar) { (s as any).vacuum = true; n++; }
@@ -718,7 +721,7 @@ function pickupItem(item: ItemKind, o: WorldInstance) {
     game.shakeAmp = Math.max(game.shakeAmp, 0.12);
     spawnParticles(o.x, 0.5, o.z, 22, [0.36, 0.9, 1.0], 3.2);
     triggerScanWave(p.x, p.z, true, viewR * 1.6, 0, 0, 22);
-    addPopup(p.x, 1.6, p.z, `🧲 スター全回収！（${n}個）`, '#5ce1ff', 1.25);
+    addPopup(p.x, 1.6, p.z, `🧲 コイン全回収！（${n}枚）`, '#5ce1ff', 1.25);
   }
 }
 
@@ -761,6 +764,7 @@ function startBattle() {
   game.portal = null;
   game.portalSnooze = false;
   game.starsGot = 0;
+  game.starTimer = 0;
   game.hitsTaken = 0;
   game.pendingPicks = 0;
   game.padTimer = 0;
@@ -936,24 +940,21 @@ function openPortalConfirm() {
   const pt = game.portal, p = game.player;
   if (!pt || !p || game.pausedForModal) return;
   const rs = game.roomStart;
-  const stars = instances.filter((o) => o.isStar && (o as any).coin === undefined).length;
   const coins = instances.filter((o) => (o as any).coin !== undefined).length;
   const enemies = instances.filter((o) => o.isEnemy).length;
   const items = instances.filter((o) => (o as any).item || (o as any).isTreasure).length;
   const room = roomOf(game.wave), ch = chapterOf(game.wave);
   const stat = (icon: string, label: string, val: string) => `<div class="rr-stat"><span>${icon} ${label}</span><b>${val}</b></div>`;
   const warns: string[] = [];
-  if (stars) warns.push(`⭐ スターがまだ <b>${stars}</b> 個 残っています（拾うと EXP とゲージ）`);
-  if (coins) warns.push(`🪙 金貨がまだ <b>${coins}</b> 枚 残っています`);
+  if (coins) warns.push(`🪙 コインがまだ <b>${coins}</b> 枚 残っています（拾うと EXP とゴールド）`);
   if (items) warns.push(`🎁 アイテム・宝箱がまだ <b>${items}</b> 個 残っています`);
   if (enemies) warns.push(`👾 敵がまだ <b>${enemies}</b> 体 残っています（倒すと EXP・ゴールド）`);
   const html = `
     <div class="rr-grid">
       ${stat('⏱️', 'クリアタイム', fmtTime(Math.max(0, game.roomClearT - rs.t)))}
       ${stat('💥', '撃破', `${game.kills - rs.kills} 体`)}
-      ${stat('⭐', 'スター', `${game.starsGot - rs.stars} 個`)}
       ${stat('💔', '被弾', `${game.hitsTaken - rs.hits} 回`)}
-      ${stat('🪙', 'ゴールド', `+${game.gold - rs.gold}`)}
+      ${stat('🪙', 'コイン', `${game.starsGot - rs.stars} 枚（+${game.gold - rs.gold}G）`)}
       ${stat('🏆', 'スコア', `+${(game.score - rs.score).toLocaleString()}`)}
     </div>
     ${warns.length ? `<div class="rr-warn">${warns.map((w) => `<div>${w}</div>`).join('')}</div>` : '<div class="rr-ok">✨ 取り残しはありません</div>'}`;
@@ -1044,6 +1045,7 @@ function openRoomModal(title: string, desc: string, choices: RoomChoice[], descH
   if (descHtml) $('room-desc').innerHTML = desc; else $('room-desc').textContent = desc;
   const box = $('room-choices');
   box.innerHTML = '';
+  box.className = choices.length === 2 ? 'upgrade-grid two' : 'upgrade-grid';
   choices.forEach((c, idx) => {
     const btn = document.createElement('button');
     btn.className = 'upg-btn';
@@ -1093,9 +1095,11 @@ function openAngelModal(chapter: boolean) {
 function openDevilModal() {
   sfx('boss');
   const can = game.maxHp > 1;
+  const cost = 20 + 10 * chapterOf(game.wave);
+  const canPay = game.gold >= cost;
   openRoomModal(
     '😈 悪魔の部屋',
-    '「最大シールドを1つ差し出せば、力を2つくれてやろう…」',
+    `「最大シールドを1つ差し出せば、力を2つくれてやろう…。コインで払ってもいいぞ」（所持 🪙 ${game.gold}）`,
     [
       {
         icon: '🩸', title: '取引する', tag: 'ハイリスク', color: '#ff5c6c', disabled: !can,
@@ -1108,8 +1112,19 @@ function openDevilModal() {
         },
       },
       {
+        icon: '🪙', title: 'コインで取引', tag: `🪙 ${cost}`, color: '#ffd166', disabled: !canPay,
+        desc: canPay
+          ? `コインを ${cost} 枚払って、スキルを1つ獲得（払っても EXP は減らない）`
+          : `コインが足りない（あと ${cost - game.gold} 枚）`,
+        fn: () => {
+          game.gold -= cost;
+          if (game.player) addPopup(game.player.x, 1.6, game.player.z, `🪙 -${cost}`, '#ffd166', 1.1);
+          openUpgradeModal('devil');
+        },
+      },
+      {
         icon: '🙅', title: '断る', tag: '安全', color: '#aab0c4',
-        desc: '取引はしない。悪魔が置いていった 🪙 30 ゴールドを拾う',
+        desc: '取引はしない。悪魔が置いていったコイン 🪙 30 枚を拾う',
         fn: () => {
           game.gold += 30;
           if (game.player) addPopup(game.player.x, 1.6, game.player.z, '🪙 +30', '#ffd166', 1.1);
@@ -1578,9 +1593,9 @@ function killEnemy(e: WorldInstance) {
   game.kills++;
   if (game.intermission <= 0) game.waveKills++;
   if (game.mode === 'battle') {
-    const g = e.isBoss ? (roomOf(game.wave) === ROOMS ? 50 : 25) : e.aiType === 'elite' ? 10 : e.aiType === 'swarm' ? 0 : 1;
-    // ゴールドは金貨として落ちる（拾うと加算）
-    const n = g <= 1 ? g : Math.min(6, Math.ceil(g / 5));
+    // 金貨だけを落とす（1枚ごとに EXP 1、ゴールドは金貨の額）
+    const n = e.isBoss ? 8 : e.aiType === 'elite' ? 4 : e.aiType === 'swarm' ? (Math.random() < 0.5 ? 1 : 0) : 1;
+    const g = Math.max(n, e.isBoss ? (roomOf(game.wave) === ROOMS ? 50 : 25) : e.aiType === 'elite' ? 10 : 1);
     for (let k = 0; k < n; k++) {
       const v = Math.floor(g / n) + (k < g % n ? 1 : 0);
       const a = (k / Math.max(1, n)) * Math.PI * 2 + Math.random() * 0.6 + 1.3;
@@ -1633,16 +1648,8 @@ function killEnemy(e: WorldInstance) {
     addPopup(e.x, e.asset.worldHeight * e.scale + 0.55, e.z, `${game.combo} COMBO!`, '#ffb547', 1.15);
   }
 
-  // EXPジェム（光るドット絵スター）をドロップ
-  const gemCount = e.isBoss ? 8 : e.aiType === 'elite' ? 4 : e.aiType === 'swarm' ? (Math.random() < 0.5 ? 1 : 0) : 1;
-  for (let i = 0; i < gemCount; i++) {
-    const a = (i / gemCount) * Math.PI * 2 + Math.random() * 0.5;
-    const r = gemCount > 1 ? 0.9 + Math.random() * 0.8 : 0.1;
-    dropStar(e.x + Math.cos(a) * r, e.z + Math.sin(a) * r);
-  }
-
-  // たまに回復・全回収アイテムを落とす（ボスは全回収を確定ドロップ）
-  if (e.isBoss) dropItem('magnet', e.x - 1.2, e.z);
+  // たまに回復・全回収・無敵スターを落とす（ボスは全回収とスターを確定ドロップ）
+  if (e.isBoss) { dropItem('magnet', e.x - 1.2, e.z); dropItem('star', e.x + 1.2, e.z); }
   else rollItemDrop(e.x, e.z, 1);
 
   // エリートは宝箱を落とす（拾うとスキルを無料で1つ獲得）
@@ -1669,7 +1676,7 @@ function killEnemy(e: WorldInstance) {
 }
 
 function hurtPlayer() {
-  if (game.invulnTimer > 0 || game.battleOver || !game.player) return;
+  if (game.starTimer > 0 || game.invulnTimer > 0 || game.battleOver || !game.player) return;
   game.hp = Math.max(0, game.hp - 1);
   game.hitsTaken++;
   game.invulnTimer = 1.25;
@@ -1829,7 +1836,7 @@ const SKILLS: SkillDef[] = [
   },
   {
     id: 'magnet', branch: 'support', icon: '🧲', title: '超電磁マグネット', max: 5,
-    desc: () => 'スター吸引範囲 +50%',
+    desc: () => 'コイン吸引範囲 +50%',
     apply: () => { game.magnetMul += 0.5; },
   },
   {
@@ -2143,7 +2150,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (!($('room-modal').hidden)) {
     if (e.code === 'Enter' || e.code === 'NumpadEnter') { ($('room-choices').children[0] as HTMLButtonElement | undefined)?.click(); e.preventDefault(); return; }
-    const m = /^(?:Digit|Numpad)([12])$/.exec(e.code);
+    const m = /^(?:Digit|Numpad)([123])$/.exec(e.code);
     if (m) { ($('room-choices').children[Number(m[1]) - 1] as HTMLButtonElement | undefined)?.click(); return; }
   }
   if (isTypingTarget(e.target) && e.code !== 'Space') return;
@@ -2470,7 +2477,7 @@ function firePlayerScanWave() {
     sfx('pulse');
     triggerScanWave(ox, oz, true, 5.4 * game.waveRadiusMul, 42 * (1 + (game.level - 1) * 0.1), 6.5, 12.0);
   } else {
-    toast('⚡ 超スキャン波ゲージを溜めています！（スター回収・時間経過で回復）', false, 1800);
+    toast('⚡ 超スキャン波ゲージを溜めています！（コイン回収・時間経過で回復）', false, 1800);
   }
 }
 
@@ -3259,6 +3266,14 @@ function stepWorld(dt: number) {
 
   if (game.bumpCooldown > 0) game.bumpCooldown -= dt;
   if (game.invulnTimer > 0) game.invulnTimer = Math.max(0, game.invulnTimer - dt);
+  if (game.starTimer > 0 && game.player) {
+    // 無敵スター中：足元の輪が虹色に光る
+    game.starTimer = Math.max(0, game.starTimer - dt);
+    const h = (performance.now() * 0.004) % 1;
+    const c = (k: number) => 0.5 + 0.5 * Math.cos(2 * Math.PI * (h + k));
+    game.player.ringColor = game.starTimer > 0 ? [c(0), c(0.33), c(0.67), 0.95] : [0.36, 0.9, 1.0, 0.55];
+    if (game.starTimer > 0 && Math.random() < dt * 20) spawnParticles(game.player.x, 0.4, game.player.z, 1, [c(0), c(0.33), c(0.67)], 1.4);
+  }
 
   const p = game.player;
   const boosting = boostHeld || keys.has('shift');
@@ -3332,7 +3347,7 @@ function stepWorld(dt: number) {
         zSpeed = Math.max(zSpeed, 2.3);
         zAccel = Math.min(zAccel, 0.25);
       }
-      const maxSpeed = (boosting ? 8.8 : 5.7) * game.speedMul * zSpeed;
+      const maxSpeed = (boosting ? 8.8 : 5.7) * game.speedMul * zSpeed * (game.starTimer > 0 ? 1.3 : 1);
       const accel = (il > 0.05 ? (boosting ? 15 : 19) : 9.5) * zAccel;
       game.vx += (wx * maxSpeed - game.vx) * Math.min(1, accel * dt);
       game.vz += (wz * maxSpeed - game.vz) * Math.min(1, accel * dt);
@@ -4050,7 +4065,7 @@ function stepWorld(dt: number) {
   // 3) プレイヤーとスター・敵・建物との衝突処理
   if (p) {
     const pSpeed = Math.hypot(game.vx, game.vz);
-    const isAttackingRam = boosting || pSpeed > 6.0 || game.invulnTimer > 0.9;
+    const isAttackingRam = boosting || pSpeed > 6.0 || game.invulnTimer > 0.9 || game.starTimer > 0;
 
     for (let i = instances.length - 1; i >= 0; i--) {
       const o = instances[i];
@@ -4100,13 +4115,12 @@ function stepWorld(dt: number) {
           spawnParticles(o.x, 0.35, o.z, 10, [1.0, 0.88, 0.25], 2.4);
           const coin = (o as any).coin as number | undefined;
           if (coin !== undefined) {
-            // 金貨：ゴールドだけ増える
+            // 金貨：ゴールドと EXP（改造費）が両方たまる
             game.gold += coin;
-            addPopup(o.x, 1.1, o.z, `🪙+${coin}`, '#ffd166', coin >= 5 ? 1.0 : 0.8);
-            continue;
+            if (coin >= 2) addPopup(o.x, 1.1, o.z, `🪙+${coin}`, '#ffd166', 0.95);
+            if (game.mode === 'battle') game.starsGot++;
           }
           game.score += 50;
-          if (game.mode === 'battle') game.starsGot++;
           game.nova = Math.min(100, game.nova + 2.6 * game.novaChargeMul);
           gainExp(1);
         }
@@ -4254,7 +4268,7 @@ function stepWorld(dt: number) {
               (inst as any).decorScanned = true;
               game.score += 30;
               game.nova = Math.min(100, game.nova + 0.5 * game.novaChargeMul);
-              if (Math.random() < 0.3 + 0.08 * lv('luck')) dropStar(inst.x + 0.6, inst.z + 0.3);
+              if (Math.random() < 0.3 + 0.08 * lv('luck')) dropCoin(inst.x + 0.6, inst.z + 0.3, 1);
               rollItemDrop(inst.x - 0.6, inst.z + 0.3, 2.5);
             }
             if (styleChanged && inst.morph >= 0.95) inst.morph = 0.05;
