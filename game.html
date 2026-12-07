@@ -3,17 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Splat Stack World — VRAM防衛バトル＆2.5Dドット箱庭デモ</title>
-  <meta name="description" content="押し寄せる野生の3DGSモンスターをドリフト体当たりとスキャン波で『ドット絵に軽量化』してGPUメモリを守る2.5Dアクション＆性能比較デモ。" />
-  <meta property="og:title" content="Splat Stack World — VRAM防衛バトル＆2.5D箱庭デモ" />
-  <meta property="og:description" content="重たい3DGS群をスキャン波と体当たりでドット絵スプライトスタックへ軽量化！メモリ削減率とGPU負荷がリアルタイムに見える2.5Dゲーム。" />
+  <title>Splat Stack World — 3DGS・ガウシアンスタック・スプライトスタック 2.5Dバトル＆性能比較</title>
+  <meta name="description" content="3D Gaussian Splatting（3DGS）を『ガウシアン・スタック（滑らか＆事前ソート）』や『スプライトスタック（超軽量画像スライス）』へ変換・比較できる2.5Dバトル＆性能デモ。" />
+  <meta property="og:title" content="Splat Stack World — 3DGS / ガウシアン・スタック / スプライトスタック 比較デモ" />
+  <meta property="og:description" content="重たい3DGSをガウシアン・スタックやスプライトスタックへ軽量化！メモリ削減率とGPU負荷がリアルタイムに見える2.5Dゲーム＆ベンチマーク。" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://hacchake.github.io/splat-stack/game.html" />
   <meta name="twitter:card" content="summary" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Cpolygon points='32,48 54,37 32,26 10,37' fill='%236fd3ff' opacity='0.55'/%3E%3Cpolygon points='32,40 54,29 32,18 10,29' fill='%236fd3ff' opacity='0.85'/%3E%3Cpolygon points='32,32 54,21 32,10 10,21' fill='%23ffb547'/%3E%3C/svg%3E" />
-  <script type="module" crossorigin src="./assets/game-BKzSPQti.js"></script>
+  <script type="module" crossorigin src="./assets/game-Sc4vZOhT.js"></script>
   <link rel="modulepreload" crossorigin href="./assets/preload-helper-JJQBqcFO.js">
-  <link rel="stylesheet" crossorigin href="./assets/game-DoagYcyv.css">
+  <link rel="stylesheet" crossorigin href="./assets/game-B4_u93ke.css">
 </head>
 <body>
   <div id="game-app">
@@ -56,9 +56,9 @@
       <div id="perf-body">
         <div class="perf-grid">
           <div><span class="k">FPS / GPU時間</span><strong id="m-fps">-- fps / -- ms</strong></div>
-          <div><span class="k">描画オブジェクト</span><strong id="m-counts">3DGS 0 / ドット 0</strong></div>
+          <div><span class="k">方式別内訳</span><strong id="m-counts">3D 0 / GS 0 / SP 0</strong></div>
           <div><span class="k">ガウシアン描画数</span><strong id="m-gauss">0 個</strong></div>
-          <div><span class="k">ドット板描画数</span><strong id="m-quads">0 枚</strong></div>
+          <div><span class="k">スプライト板描画数</span><strong id="m-quads">0 枚</strong></div>
         </div>
         <div class="vram-compare">
           <div class="vram-row">
@@ -70,6 +70,7 @@
             <span id="m-vram-raw">全3DGS換算: 0.0 MB</span>
             <span id="m-vram-saved" class="saved-tag">軽量化 -0%</span>
           </div>
+          <div class="vram-foot" id="m-vram-tiers">Gスタック換算: 0.0 MB / スプライト換算: 0.0 MB</div>
           <div class="vram-foot" id="m-heap">テクスチャ確保計: 0.0 MB</div>
         </div>
       </div>
@@ -84,12 +85,12 @@
         <div class="b-stat"><span class="lbl">SCORE</span><strong id="b-score">0</strong></div>
       </div>
       <div class="b-bars">
-        <div class="b-bar-wrap" title="野生の3DGSが増えすぎて100%になるとメモリパンクでゲームオーバー！ドット化して減らそう！">
+        <div class="b-bar-wrap" title="野生の3DGSが増えすぎて100%になるとメモリパンクでゲームオーバー！スタック化して軽量化しよう！">
           <span class="b-lbl">⚠️ 未圧縮3DGSメモリ負荷</span>
           <div class="b-track"><div id="b-overload-fill" class="b-fill danger"></div></div>
           <span id="b-overload-txt" class="b-val">0 / 80 MB</span>
         </div>
-        <div class="b-bar-wrap" title="100%でSpaceキーを押すと画面広域を一気にドット化する超スキャンノヴァ発動！">
+        <div class="b-bar-wrap" title="100%でSpaceキーを押すと画面広域を一気にスタック軽量化する超スキャンノヴァ発動！">
           <span class="b-lbl">⚡ 超スキャン波ゲージ</span>
           <div class="b-track"><div id="b-nova-fill" class="b-fill cyan"></div></div>
           <span id="b-nova-txt" class="b-val">READY!</span>
@@ -104,11 +105,12 @@
 
     <!-- 性能比較・実験モードバー -->
     <div id="sandbox-bar" hidden>
-      <span class="bar-lbl">📊 負荷ベンチマーク実験：</span>
-      <button id="sb-add10">➕ オブジェクト +10個追加</button>
-      <button id="sb-all-3dgs">🌫️ 全員を3DGSにする（重い）</button>
-      <button id="sb-all-pixel" class="primary-sm">⚡ 全員をドット絵にする（超軽量！）</button>
-      <button id="sb-reset">🔄 標準の数に戻す</button>
+      <span class="bar-lbl">📊 3方式ベンチマーク：</span>
+      <button id="sb-add10">➕ +10個追加</button>
+      <button id="sb-all-3dgs">🌫️ ① 元の3DGS（重い）</button>
+      <button id="sb-all-gstack">🌀 ② ガウシアン・スタック（滑らか）</button>
+      <button id="sb-all-pixel" class="primary-sm">🧱 ③ スプライトスタック（超軽量）</button>
+      <button id="sb-reset">🔄 リセット</button>
     </div>
 
     <!-- ジオラマ編集バー -->
@@ -136,7 +138,14 @@
     <!-- 右側クイックパネル -->
     <aside id="quick-box">
       <div class="mini-slider">
-        <span>層のすき間（分解プレビュー）</span>
+        <span>変換後のスタック方式</span>
+        <select id="stack-style-select" title="ガウシアン・スタック（滑らかなガウシアンのまま輪切り）か、スプライトスタック（画像スライスで超軽量）かを選びます">
+          <option value="stack" selected>🧱 スプライトスタック（超軽量）</option>
+          <option value="gstack">🌀 ガウシアン・スタック（滑らか）</option>
+        </select>
+      </div>
+      <div class="mini-slider">
+        <span>層のすき間（輪切り分解）</span>
         <input id="explode-range" type="range" min="1" max="3" step="0.05" value="1" />
       </div>
       <label class="chk"><input type="checkbox" id="chk-outline" checked /> 輪郭線くっきり</label>
