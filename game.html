@@ -11,9 +11,9 @@
   <meta property="og:url" content="https://hacchake.github.io/splat-stack/game.html" />
   <meta name="twitter:card" content="summary" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Cpolygon points='32,48 54,37 32,26 10,37' fill='%236fd3ff' opacity='0.55'/%3E%3Cpolygon points='32,40 54,29 32,18 10,29' fill='%236fd3ff' opacity='0.85'/%3E%3Cpolygon points='32,32 54,21 32,10 10,21' fill='%23ffb547'/%3E%3C/svg%3E" />
-  <script type="module" crossorigin src="./assets/game-v8fdhni3.js"></script>
+  <script type="module" crossorigin src="./assets/game-DtOjN8ES.js"></script>
   <link rel="modulepreload" crossorigin href="./assets/preload-helper-Cu7jdbeC.js">
-  <link rel="stylesheet" crossorigin href="./assets/game-CUGYH7Qw.css">
+  <link rel="stylesheet" crossorigin href="./assets/game-Bu3sopH3.css">
 </head>
 <body>
   <div id="game-app">
@@ -81,11 +81,12 @@
     <!-- 中央上：バトルモード専用HUD（WAVE・HP・VRAM過負荷ゲージ・必殺スキャンゲージ・EXP） -->
     <div id="battle-hud">
       <div class="b-top">
-        <div class="b-stat"><span class="lbl">WAVE</span><strong id="b-wave">1</strong></div>
+        <div class="b-stat"><span class="lbl">STAGE</span><strong id="b-wave">1-1</strong></div>
         <div class="b-stat"><span class="lbl">シールド</span><strong id="b-hp">❤️❤️❤️❤️❤️</strong></div>
         <div class="b-stat"><span class="lbl">撃破</span><strong id="b-kills">0</strong></div>
         <div class="b-stat"><span class="lbl">⏱</span><strong id="b-time">0:00</strong></div>
         <div class="b-stat"><span class="lbl">SCORE</span><strong id="b-score">0</strong></div>
+        <div class="b-stat" title="倒れたあと、タレント強化に使えるゴールド"><span class="lbl">🪙</span><strong id="b-gold">0</strong></div>
       </div>
       <div class="b-bars">
         <div class="b-bar-wrap" title="野生の3DGSが増えすぎて100%になるとメモリパンクでゲームオーバー！スタック化して軽量化しよう！">
@@ -189,8 +190,32 @@
         <h2 id="upg-title">⬆️ LEVEL UP! スキルを選択</h2>
         <p>キーボードの 1 / 2 / 3 キーでも素早く選べます。スキルを育てると枝の先のスキルや「進化」が解放されます</p>
         <div id="upgrade-choices" class="upgrade-grid"></div>
+        <div class="upg-tools"><button id="upg-reroll" title="3つの候補を引き直します">🎲 引き直す（残り <span id="upg-reroll-n">1</span> 回）<kbd>R</kbd></button></div>
         <div class="st-caption">🌳 スキルツリー（● 取得レベル ／ 🔒 解放条件はマウスオーバーで表示）</div>
         <div id="skill-tree" class="skill-tree"></div>
+      </div>
+    </div>
+
+    <!-- 天使・悪魔の部屋 -->
+    <div id="room-modal" hidden>
+      <div class="card wide">
+        <h2 id="room-title"></h2>
+        <p id="room-desc"></p>
+        <div id="room-choices" class="upgrade-grid two"></div>
+      </div>
+    </div>
+
+    <!-- タレント強化（永続アップグレード）・チャプター選択 -->
+    <div id="meta-modal" hidden>
+      <div class="card wide">
+        <h2>🏛️ タレント強化</h2>
+        <p id="meta-info"></p>
+        <div class="meta-row">出撃するチャプター <select id="meta-chapter"></select></div>
+        <div id="meta-talents" class="talent-grid"></div>
+        <div class="btns">
+          <button id="meta-start" class="primary">⚔️ 出撃する</button>
+          <button id="meta-close">閉じる</button>
+        </div>
       </div>
     </div>
 
@@ -202,6 +227,7 @@
         <div id="res-rank" class="rank-box"></div>
         <div class="btns">
           <button id="res-retry" class="primary">⚔️ もう一度出撃する</button>
+          <button id="res-meta">🏛️ タレント強化・チャプター選択</button>
           <button id="res-sandbox">📊 性能比較モードを見る</button>
         </div>
       </div>
