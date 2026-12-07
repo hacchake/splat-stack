@@ -79,6 +79,7 @@
         <div class="b-stat"><span class="lbl">WAVE</span><strong id="b-wave">1</strong></div>
         <div class="b-stat"><span class="lbl">シールド</span><strong id="b-hp">❤️❤️❤️❤️❤️</strong></div>
         <div class="b-stat"><span class="lbl">撃破</span><strong id="b-kills">0</strong></div>
+        <div class="b-stat"><span class="lbl">⏱</span><strong id="b-time">0:00</strong></div>
         <div class="b-stat"><span class="lbl">SCORE</span><strong id="b-score">0</strong></div>
       </div>
       <div class="b-bars">
@@ -97,6 +98,10 @@
           <div class="b-track thin"><div id="b-exp-fill" class="b-fill gold"></div></div>
           <span id="b-combo" class="combo-tag"></span>
         </div>
+      </div>
+      <div class="b-foot">
+        <span id="b-stage" class="stage-tag">🌿 草原ステージ</span>
+        <div id="b-skills" class="b-skills"></div>
       </div>
     </div>
 
@@ -163,9 +168,11 @@
     <!-- レベルアップ3択モーダル -->
     <div id="upgrade-modal" hidden>
       <div class="card wide">
-        <h2>⬆️ LEVEL UP! 強化モジュールを選択</h2>
-        <p>キーボードの 1 / 2 / 3 キーでも素早く選べます</p>
+        <h2 id="upg-title">⬆️ LEVEL UP! スキルを選択</h2>
+        <p>キーボードの 1 / 2 / 3 キーでも素早く選べます。スキルを育てると枝の先のスキルや「進化」が解放されます</p>
         <div id="upgrade-choices" class="upgrade-grid"></div>
+        <div class="st-caption">🌳 スキルツリー（● 取得レベル ／ 🔒 解放条件はマウスオーバーで表示）</div>
+        <div id="skill-tree" class="skill-tree"></div>
       </div>
     </div>
 
@@ -213,7 +220,7 @@
     </div>
 
     <div id="controls-hint">
-      WASD/矢印：運転 ｜ Shift長押し：ドリフトチャージ＆体当たり撃破 ｜ E：ジャンプ＆空中プレス ｜ Space：超スキャン波 ｜ ドラッグ：視点回転
+      WASD/矢印：運転（ステージはスクロール） ｜ Shift長押し：ドリフトチャージ＆体当たり撃破 ｜ E：ジャンプ＆空中プレス ｜ Space：超スキャン波 ｜ ドラッグ：視点回転
     </div>
 
     <div id="drop-overlay" hidden><div>ここにドロップして召喚！（.ply / .splat / .spz / .vox / .png）</div></div>

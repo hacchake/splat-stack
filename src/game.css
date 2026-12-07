@@ -233,6 +233,32 @@ button.primary-sm { background: rgba(24, 98, 128, 0.92); border-color: var(--cya
 .upg-icon { font-size: 28px; }
 .upg-title { font-weight: 800; color: var(--cyan); font-size: 13.5px; }
 .upg-desc { font-size: 11.5px; color: #cfd4e4; line-height: 1.45; }
+.upg-btn { border-top: 3px solid var(--br, var(--cyan)); }
+.upg-branch { font-size: 10.5px; font-weight: 700; color: var(--br, var(--cyan)); }
+.upg-tag { font-size: 10.5px; font-weight: 800; padding: 1px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); color: #ffd166; }
+.upg-btn.evo { border-color: #f472b6; box-shadow: 0 0 18px rgba(244, 114, 182, 0.45); background: linear-gradient(160deg, rgba(60, 28, 56, 0.98), rgba(28, 33, 48, 0.95)); }
+.upg-btn.evo .upg-title { color: #f9a8d4; }
+
+/* ---- スキルツリー一覧 ---- */
+.card.wide { max-height: calc(100vh - 32px); overflow-y: auto; }
+.st-caption { margin: 14px 0 6px; font-size: 11px; color: var(--muted); text-align: left; }
+.skill-tree { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; text-align: left; }
+.st-col { border: 1px solid var(--line); border-top: 2px solid var(--br); border-radius: 8px; padding: 6px; background: rgba(20, 23, 33, 0.9); }
+.st-head { font-size: 11px; font-weight: 800; color: var(--br); margin-bottom: 4px; }
+.st-node { display: flex; align-items: center; gap: 4px; font-size: 10.5px; padding: 2px 3px; border-radius: 4px; color: #8a90a6; }
+.st-node.child { margin-left: 10px; border-left: 1px dashed rgba(255, 255, 255, 0.18); padding-left: 5px; }
+.st-node.owned { color: #ffffff; background: rgba(255, 255, 255, 0.06); }
+.st-node.locked { opacity: 0.45; }
+.st-ic { width: 16px; text-align: center; }
+.st-name { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-pips { color: var(--br); letter-spacing: -1px; font-size: 9px; }
+
+/* ---- HUD 下段：ステージ名＆取得スキル ---- */
+.b-foot { display: flex; align-items: center; gap: 8px; margin-top: 5px; min-height: 18px; }
+.stage-tag { font-size: 11px; font-weight: 800; color: var(--cyan); white-space: nowrap; }
+.b-skills { display: flex; flex-wrap: wrap; gap: 3px; }
+.b-skills .sk { font-size: 11px; padding: 0 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.08); font-weight: 700; }
+.b-skills .sk.evo { background: rgba(244, 114, 182, 0.3); }
 
 .loader-title { font-size: 17px; font-weight: 700; color: var(--accent); margin-bottom: 6px; }
 .loader-sub { font-size: 12px; color: var(--muted); margin-bottom: 14px; }
@@ -263,4 +289,5 @@ button.primary-sm { background: rgba(24, 98, 128, 0.92); border-color: var(--cya
   #touch-controls { bottom: 10px; left: 10px; right: 10px; }
   #sandbox-bar { bottom: 150px; }
   .upgrade-grid { grid-template-columns: 1fr; }
+  .skill-tree { grid-template-columns: repeat(2, 1fr); }
 }

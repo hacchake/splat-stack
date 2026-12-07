@@ -93,7 +93,8 @@ export interface WorldInstance {
   maxHp?: number;
   vx?: number;
   vz?: number;
-  aiType?: 'chaser' | 'charger' | 'hopper' | 'boss' | 'shooter' | 'splitter';
+  aiType?: 'chaser' | 'charger' | 'hopper' | 'boss' | 'shooter' | 'splitter'
+    | 'swarm' | 'bomber' | 'healer' | 'blinker' | 'spreader' | 'elite';
   aiTimer?: number;
 }
 
@@ -580,6 +581,8 @@ export class WorldRenderer {
     styleOverride?: StackStyle;
     /** false のときGPU計測を呼び出し側（beginFrameTiming/endFrameTiming）に任せる */
     manageTiming?: boolean;
+    /** 'field' のときは円形台座ではなく、カメラ周囲に無限に続くスクロール地面を描く */
+    ground?: 'island' | 'field';
   }): WorldRenderStats {
     const gl = this.gl;
     const { width: W, height: H, cam } = params;
@@ -597,8 +600,9 @@ export class WorldRenderer {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
-    // 1) 立体ジオラマ台座
-    this.drawDioramaIsland(W, H, cam, params.islandPalette);
+    // 1) 立体ジオラマ台座（バトルはスクロールする無限フィールド）
+    if (params.ground === 'field') this.drawScrollField(W, H, cam, params.islandPalette);
+    else this.drawDioramaIsland(W, H, cam, params.islandPalette);
 
     // 1.5) 敵・ボスの足元サークルリング
     this.drawFootRings(W, H, cam, params.instances);
@@ -628,7 +632,14 @@ export class WorldRenderer {
     let countSprite = 0;
     const seenAssets = new Set<WorldAsset>();
 
+    const cullField = params.ground === 'field';
     for (const inst of sorted) {
+      if (cullField) {
+        // スクロールステージでは画面外のオブジェクトを描かない（統計も画面内のみ）
+        const [bx, by] = this.project(inst.x, 0, inst.z, cam, W, H);
+        const m = (inst.asset.worldWidth + inst.asset.worldHeight) * inst.scale * cam.ppu + 40;
+        if (bx < -m || bx > W + m || by < -m || by > H + m) continue;
+      }
       const savedMorph = inst.morph;
       const savedStyle = inst.targetStyle;
       if (params.styleOverride === 'raw3dgs') {
@@ -732,6 +743,56 @@ export class WorldRenderer {
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STREAM_DRAW);
     gl.drawArrays(mode, 0, verts.length / 6);
     gl.bindVertexArray(null);
+  }
+
+  /** カメラに見えている範囲だけタイル状の地面を敷き詰める（スクロールステージ用） */
+  private drawScrollField(
+    W: number, H: number, cam: WorldCamera,
+    pal: { grass1: [number, number, number]; grass2: [number, number, number]; road: [number, number, number]; cliff: [number, number, number] },
+  ) {
+    const corners = [
+      this.unprojectGround(0, 0, cam, W, H), this.unprojectGround(W, 0, cam, W, H),
+      this.unprojectGround(0, H, cam, W, H), this.unprojectGround(W, H, cam, W, H),
+    ];
+    const T = 1.5;
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const [x, z] of corners) {
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z);
+    }
+    const i0 = Math.floor(x0 / T) - 1, i1 = Math.ceil(x1 / T) + 1;
+    const j0 = Math.floor(z0 / T) - 1, j1 = Math.ceil(z1 / T) + 1;
+    if ((i1 - i0) * (j1 - j0) > 40000) return; // 極端なズームアウト時の安全弁
+    const nx = i1 - i0 + 1;
+    const pts: number[] = [];
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const [sx, sy] = this.project(i * T, 0, j * T, cam, W, H);
+        pts.push(sx, sy);
+      }
+    }
+    const hash = (i: number, j: number) => {
+      let h = (i * 374761393 + j * 668265263) | 0;
+      h = Math.imul(h ^ (h >>> 13), 1274126177);
+      return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+    };
+    const verts: number[] = [];
+    for (let j = j0; j < j1; j++) {
+      for (let i = i0; i < i1; i++) {
+        const a = ((j - j0) * nx + (i - i0)) * 2;
+        const b = a + 2, c = a + nx * 2, d = c + 2;
+        const h = hash(i, j);
+        // 数十タイルごとに縦横に走る土の小道
+        const isRoad = ((i % 24) + 24) % 24 < 2 || ((j % 30) + 30) % 30 < 2;
+        const col = isRoad ? pal.road : ((i + j) & 1) ? pal.grass1 : pal.grass2;
+        const k = 0.94 + h * 0.1 - (!isRoad && h > 0.93 ? 0.12 : 0);
+        const r = col[0] * k, g = col[1] * k, bl = col[2] * k;
+        verts.push(
+          pts[a], pts[a + 1], r, g, bl, 1, pts[b], pts[b + 1], r, g, bl, 1, pts[d], pts[d + 1], r, g, bl, 1,
+          pts[a], pts[a + 1], r, g, bl, 1, pts[d], pts[d + 1], r, g, bl, 1, pts[c], pts[c + 1], r, g, bl, 1,
+        );
+      }
+    }
+    this.drawPolys(W, H, verts, this.gl.TRIANGLES);
   }
 
   /** 厚みのある円形2.5Dジオラマ台座を描く */

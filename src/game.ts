@@ -15,7 +15,7 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 
 // ---------------- レトロ効果音シンセ（外部音声ファイル不要） ----------------
 let audioCtx: AudioContext | null = null;
-function sfx(kind: 'pulse' | 'nova' | 'convert' | 'jump' | 'slam' | 'bump' | 'smash' | 'hurt' | 'star' | 'levelup' | 'boss' | 'win' | 'gameover') {
+function sfx(kind: 'pulse' | 'nova' | 'convert' | 'jump' | 'slam' | 'bump' | 'smash' | 'hurt' | 'star' | 'levelup' | 'boss' | 'win' | 'gameover' | 'laser' | 'boom' | 'chest') {
   try {
     if (!audioCtx) audioCtx = new AudioContext();
     if (audioCtx.state === 'suspended') void audioCtx.resume();
@@ -101,6 +101,26 @@ function sfx(kind: 'pulse' | 'nova' | 'convert' | 'jump' | 'slam' | 'bump' | 'sm
       gain.gain.setValueAtTime(0.16, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
       osc.start(now); osc.stop(now + 0.5);
+    } else if (kind === 'laser') {
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(1500, now);
+      osc.frequency.exponentialRampToValueAtTime(380, now + 0.12);
+      gain.gain.setValueAtTime(0.05, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+      osc.start(now); osc.stop(now + 0.13);
+    } else if (kind === 'boom') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(120, now);
+      osc.frequency.exponentialRampToValueAtTime(30, now + 0.35);
+      gain.gain.setValueAtTime(0.18, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+      osc.start(now); osc.stop(now + 0.36);
+    } else if (kind === 'chest') {
+      osc.type = 'triangle';
+      [392, 523, 659, 784, 1046, 1318].forEach((f, i) => osc.frequency.setValueAtTime(f, now + i * 0.06));
+      gain.gain.setValueAtTime(0.14, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+      osc.start(now); osc.stop(now + 0.5);
     } else if (kind === 'gameover') {
       osc.type = 'sawtooth';
       [330, 277, 220, 146].forEach((f, i) => osc.frequency.setValueAtTime(f, now + i * 0.12));
@@ -180,13 +200,31 @@ interface ActiveWave extends ScanWave {
   targetStyle?: 'gstack' | 'stack';
 }
 
-interface UpgradeDef {
+/** スキルツリーの枝 */
+type Branch = 'drive' | 'scan' | 'support' | 'evo';
+interface SkillDef {
   id: string;
+  branch: Branch;
   icon: string;
   title: string;
-  desc: string;
-  apply: () => void;
+  max: number;
+  /** 解放条件：[スキルID, 必要レベル] */
+  req?: [string, number][];
+  desc: (nextLv: number) => string;
+  /** 取得（レベルアップ）した瞬間の効果。継続効果は lv(id) を各処理で参照する */
+  apply?: (nextLv: number) => void;
 }
+/** 3択に並ぶ候補（スキル、または全部取り切ったときの救済カード） */
+interface UpgradeChoice { skill: SkillDef | null; icon: string; title: string; desc: string; tag: string; apply: () => void }
+
+/** 自機側の追尾スライス弾 */
+interface PShot { x: number; z: number; vx: number; vz: number; life: number; dmg: number; pierce: number; hit: Set<number> }
+/** 輪切りレーザーの残光 */
+interface Beam { x0: number; z0: number; x1: number; z1: number; life: number; maxLife: number; color: string; width: number }
+/** ネオン轍（走った跡に残るダメージ床） */
+interface Puddle { x: number; z: number; r: number; life: number; maxLife: number; tick: number; dmg: number }
+/** 遅延実行（余震など） */
+interface Delayed { t: number; fn: () => void }
 
 /** 敵の3DGS弾 */
 interface Projectile { x: number; z: number; vx: number; vz: number; life: number }
@@ -227,8 +265,38 @@ const satellites: WorldInstance[] = [];
 const projectiles: Projectile[] = [];
 const hazards: Hazard[] = [];
 const sliceBursts: SliceBurst[] = [];
+const pShots: PShot[] = [];
+const beams: Beam[] = [];
+const puddles: Puddle[] = [];
+const delayed: Delayed[] = [];
 let banner: Banner | null = null;
 const RANK_KEY = 'splatStackWorld.ranking.v1';
+
+// ---------------- スクロールステージ（バイオーム＆チャンク生成の飾りオブジェクト） ----------------
+type Pal = { grass1: [number, number, number]; grass2: [number, number, number]; road: [number, number, number]; cliff: [number, number, number] };
+interface Biome { name: string; pal: Pal | null; decor: string[] }
+const BIOMES: Biome[] = [
+  { name: '🌿 草原ステージ', pal: null, decor: ['tree', 'tree', 'mushroom', 'house'] },
+  {
+    name: '🏜️ 砂漠ステージ',
+    pal: { grass1: [0.8, 0.67, 0.42], grass2: [0.74, 0.6, 0.37], road: [0.56, 0.41, 0.28], cliff: [0.5, 0.36, 0.24] },
+    decor: ['cactus', 'cactus', 'chest', 'cube'],
+  },
+  {
+    name: '❄️ 雪原ステージ',
+    pal: { grass1: [0.86, 0.9, 0.95], grass2: [0.79, 0.85, 0.93], road: [0.52, 0.6, 0.72], cliff: [0.4, 0.46, 0.56] },
+    decor: ['tree', 'house', 'house', 'cube'],
+  },
+  {
+    name: '🌌 電脳ステージ',
+    pal: { grass1: [0.11, 0.1, 0.24], grass2: [0.15, 0.12, 0.31], road: [0.16, 0.55, 0.75], cliff: [0.1, 0.08, 0.2] },
+    decor: ['cube', 'cube', 'chest', 'mushroom'],
+  },
+];
+const CHUNK = 10;
+const chunks = new Map<string, WorldInstance[]>();
+/** 画面の端までの距離（ワールド単位）。敵の湧き位置・消去距離に使う */
+let viewR = 14;
 
 const cam: WorldCamera = {
   x: 0,
@@ -307,7 +375,23 @@ const game = {
   autoPulseTimer: 1.2,
   satelliteCount: 0,
   satAngle: 0,
-  currentChoices: [] as UpgradeDef[],
+  currentChoices: [] as UpgradeChoice[],
+
+  // スキルツリー（スキルID → 現在レベル）と各スキルのタイマー
+  skills: {} as Record<string, number>,
+  expMul: 1.0,
+  beamTimer: 1.0,
+  slicerTimer: 1.0,
+  satShotTimer: 1.0,
+  auraTimer: 0.5,
+  trailTimer: 0,
+  regenTimer: 0,
+  swarmTimer: 12,
+  eliteSpawned: false,
+
+  // スクロールステージ
+  survivalTime: 0,
+  biome: 0,
 
   // カスタム召喚データ保持
   customPending: null as null | { name: string; data: SplatData; R: M3; assetId: string },
@@ -390,6 +474,16 @@ function spawnParticles(x: number, y: number, z: number, count: number, color: [
   }
 }
 
+function dropStar(x: number, z: number) {
+  if (game.mode !== 'battle') {
+    x = Math.max(-ISLAND_RADIUS + 1, Math.min(ISLAND_RADIUS - 1, x));
+    z = Math.max(-ISLAND_RADIUS + 1, Math.min(ISLAND_RADIUS - 1, z));
+  }
+  const st = makeInstance('star', x, z, Math.random() * 6.28, 1, 0.78);
+  st.isStar = true;
+  st.squash = 1.35;
+}
+
 function triggerScanWave(
   x: number, z: number, toPixel = true, maxRadius = ISLAND_RADIUS * 2.1,
   damage = 0, knockback = 0, speed = 10.5, targetStyle?: 'gstack' | 'stack',
@@ -443,19 +537,103 @@ function startBattle() {
   game.autoPulseInterval = 2.1;
   game.autoPulseTimer = 0.9;
   game.satelliteCount = 0;
+  game.skills = {};
+  game.expMul = 1.0;
+  game.beamTimer = 1.0;
+  game.slicerTimer = 1.0;
+  game.satShotTimer = 1.0;
+  game.auraTimer = 0.5;
+  game.trailTimer = 0;
+  game.regenTimer = 0;
+  game.swarmTimer = 14;
+  game.eliteSpawned = false;
+  game.survivalTime = 0;
+  game.biome = 0;
+  clearFieldState();
+  updateSkillBar();
 
   $('upgrade-modal').hidden = true;
   $('battle-result').hidden = true;
 
-  spawnPlayer(0, 3.2);
+  spawnPlayer(0, 0);
+  cam.x = 0; cam.z = 0;
+  updateChunks(0, 0);
 
   // 開幕からすぐ戦えるように初期の野生3DGSモンスターを6体召喚
   for (let i = 0; i < 6; i++) {
     spawnEnemy((i / 6) * Math.PI * 2 + 0.3);
   }
   updateBattleHud(0);
-  showBanner('WAVE 1', `野生の3DGSを ${game.waveQuota} 体スタック化せよ！`, '#ffb547');
-  toast('⚔️ VRAM防衛バトル開始！Shiftドリフト体当たりやSpace超スキャン波で野生の3DGSをスタック軽量化しよう！', false, 6000);
+  showBanner('WAVE 1', `${BIOMES[0].name}　野生の3DGSを ${game.waveQuota} 体スタック化せよ！`, '#ffb547');
+  toast('⚔️ VRAM防衛バトル開始！ステージはどこまでもスクロールします。レベルアップでスキルツリーを伸ばそう！', false, 6000);
+}
+
+/** スクロールステージ用の一時データ（飾り・弾・床）を全消去 */
+function clearFieldState() {
+  for (const list of chunks.values()) for (const inst of list) removeInstance(inst);
+  chunks.clear();
+  pShots.length = 0;
+  beams.length = 0;
+  puddles.length = 0;
+  delayed.length = 0;
+}
+
+function removeInstance(inst: WorldInstance) {
+  const idx = instances.indexOf(inst);
+  if (idx >= 0) instances.splice(idx, 1);
+}
+
+/** 決定的な疑似乱数（チャンク座標から毎回同じ配置を作る） */
+function hash3(a: number, b: number, c: number) {
+  let h = (a * 374761393 + b * 668265263 + c * 2147483647) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/** プレイヤー周囲のチャンクに飾りの3DGSオブジェクトを生成し、遠くのチャンクは片付ける */
+function updateChunks(px: number, pz: number) {
+  const ci = Math.floor(px / CHUNK), cj = Math.floor(pz / CHUNK);
+  const decor = BIOMES[game.biome % BIOMES.length].decor;
+  for (let dj = -2; dj <= 2; dj++) {
+    for (let di = -2; di <= 2; di++) {
+      const i = ci + di, j = cj + dj;
+      const key = `${i},${j}`;
+      if (chunks.has(key)) continue;
+      const list: WorldInstance[] = [];
+      const n = Math.floor(hash3(i, j, game.biome * 7 + 1) * 3.2);
+      for (let k = 0; k < n; k++) {
+        const x = (i + 0.1 + hash3(i, j, k * 3 + 11) * 0.8) * CHUNK;
+        const z = (j + 0.1 + hash3(i, j, k * 3 + 12) * 0.8) * CHUNK;
+        if (Math.hypot(x - px, z - pz) < 4) continue;
+        const kind = decor[Math.floor(hash3(i, j, k * 3 + 13) * decor.length) % decor.length];
+        if (!assets[kind]) continue;
+        const inst = makeInstance(kind, x, z, hash3(i, j, k + 40) * Math.PI * 2, 0, 0.95 + hash3(i, j, k + 50) * 0.35);
+        (inst as any).isDecor = true;
+        list.push(inst);
+      }
+      chunks.set(key, list);
+    }
+  }
+  for (const [key, list] of chunks) {
+    const [i, j] = key.split(',').map(Number);
+    if (Math.abs(i - ci) > 3 || Math.abs(j - cj) > 3) {
+      for (const inst of list) removeInstance(inst);
+      chunks.delete(key);
+    }
+  }
+}
+
+/** ボスを倒すごとに次のステージ（バイオーム）へ。飾りも作り直す */
+function advanceBiome() {
+  game.biome++;
+  for (const list of chunks.values()) for (const inst of list) removeInstance(inst);
+  chunks.clear();
+  if (game.player) updateChunks(game.player.x, game.player.z);
+}
+
+function stagePalette(): Pal {
+  const b = BIOMES[game.biome % BIOMES.length];
+  return b.pal ?? (THEMES[game.theme] ?? THEMES.auto).island;
 }
 
 function showBanner(text: string, sub: string, color: string, life = 2.4) {
@@ -472,14 +650,22 @@ function clearWave() {
   projectiles.length = 0;
   hazards.length = 0;
   const nextIsBoss = (game.wave + 1) % 3 === 0;
-  showBanner(`WAVE ${game.wave} CLEAR!`, `ボーナス +${bonus.toLocaleString()} pt${nextIsBoss ? '　…次は巨大ボスが来る！' : ''}`, '#4ade80', 2.8);
+  const stageClear = game.wave % 3 === 0;
+  showBanner(
+    stageClear ? 'STAGE CLEAR!' : `WAVE ${game.wave} CLEAR!`,
+    `ボーナス +${bonus.toLocaleString()} pt${nextIsBoss ? '　…次は巨大ボスが来る！' : stageClear ? '　…次のステージへ進め！' : ''}`,
+    '#4ade80', 2.8,
+  );
 }
 
 function beginWave(n: number) {
+  const newStage = game.wave % 3 === 0 && n > game.wave;
   game.wave = n;
   game.waveKills = 0;
   game.intermission = 0;
+  game.eliteSpawned = false;
   game.overloadLimitMB = 80 + (n - 1) * 6;
+  if (newStage) advanceBiome();
   const isBossWave = n % 3 === 0;
   if (isBossWave) {
     game.waveQuota = 0;
@@ -487,7 +673,12 @@ function beginWave(n: number) {
     showBanner(`⚠ BOSS WAVE ${n}`, '着地の赤い衝撃波はジャンプ（E）でかわせ！', '#ff5c6c', 3.0);
   } else {
     game.waveQuota = 8 + n * 4;
-    showBanner(`WAVE ${n}`, `野生の3DGSを ${game.waveQuota} 体スタック化せよ！`, '#ffb547');
+    const stageName = BIOMES[game.biome % BIOMES.length].name;
+    showBanner(
+      newStage ? `STAGE ${game.biome + 1}` : `WAVE ${n}`,
+      `${stageName}　野生の3DGSを ${game.waveQuota} 体スタック化せよ！`,
+      newStage ? '#5ce1ff' : '#ffb547', newStage ? 3.0 : 2.4,
+    );
   }
 }
 
@@ -569,9 +760,11 @@ function populateDefaultVillage(allReal3DGS = false) {
 // ---------------- 敵モンスター＆巨大ボス生成・ダメージ・撃破 ----------------
 function spawnEnemy(forceAngle?: number, asBoss = false) {
   const ang = forceAngle ?? Math.random() * Math.PI * 2;
-  const spawnR = ISLAND_RADIUS - 1.05;
-  const x = Math.cos(ang) * spawnR;
-  const z = Math.sin(ang) * spawnR;
+  // スクロールステージ：画面のすぐ外側（自機中心）から湧く。ボスは少し内側に登場
+  const spawnR = asBoss ? viewR * 0.72 : viewR + 1.2;
+  const px = game.player?.x ?? 0, pz = game.player?.z ?? 0;
+  const x = px + Math.cos(ang) * spawnR;
+  const z = pz + Math.sin(ang) * spawnR;
 
   if (asBoss) {
     const bossKinds = ['house', 'tree', 'chest'];
@@ -598,61 +791,118 @@ function spawnEnemy(forceAngle?: number, asBoss = false) {
     return;
   }
 
-  const roll = Math.random();
-  let kind = 'mushroom';
-  let aiType: 'hopper' | 'chaser' | 'charger' | 'shooter' | 'splitter' = 'hopper';
-  let baseHp = 42;
-  let ring: [number, number, number, number] = [1.0, 0.42, 0.35, 0.58];
-  let scale = 0.95 + Math.random() * 0.14;
+  // WAVEが進むほど出現する敵の種類が増える（重み付き抽選）
+  const w = game.wave;
+  const table: [EnemyType, number][] = [['hopper', 30], ['chaser', 30]];
+  if (w >= 2) table.push(['charger', 13], ['shooter', 12]);
+  if (w >= 3) table.push(['bomber', 10]);
+  if (w >= 4) table.push(['splitter', 10], ['healer', 6]);
+  if (w >= 5) table.push(['blinker', 9]);
+  if (w >= 7) table.push(['spreader', 8]);
+  let total = 0;
+  for (const [, wt] of table) total += wt;
+  let r = Math.random() * total;
+  let type: EnemyType = 'hopper';
+  for (const [t, wt] of table) { r -= wt; if (r <= 0) { type = t; break; } }
 
-  if (game.wave >= 2 && roll < 0.16) {
-    // 遠距離から3DGS弾を撃つシューター
-    kind = 'mushroom';
-    aiType = 'shooter';
-    baseHp = 40;
-    ring = [0.75, 0.35, 1.0, 0.7];
-  } else if (game.wave >= 4 && roll < 0.28) {
-    // 倒すと2体に分裂するスプリッター
-    kind = 'cube';
-    aiType = 'splitter';
-    baseHp = 70;
-    scale = 1.25;
-    ring = [0.3, 1.0, 0.55, 0.7];
-  } else if (roll < 0.5) {
-    kind = Math.random() < 0.65 ? 'mushroom' : 'cube';
-    aiType = 'hopper';
-    baseHp = 38;
-    ring = [1.0, 0.48, 0.32, 0.55];
-  } else if (roll < 0.8 || game.wave < 2) {
-    kind = Math.random() < 0.55 ? 'cactus' : 'tree';
-    aiType = 'chaser';
-    baseHp = kind === 'tree' ? 68 : 50;
-    ring = [0.95, 0.32, 0.52, 0.58];
-  } else {
-    kind = Math.random() < 0.5 ? 'car' : 'chest';
-    aiType = 'charger';
-    baseHp = 58;
-    ring = [1.0, 0.76, 0.22, 0.68];
+  // 1WAVEに1体、途中で宝箱を落とすエリートが出る（WAVE2以降）
+  if (w >= 2 && !game.eliteSpawned && game.waveKills >= game.waveQuota * 0.45) {
+    game.eliteSpawned = true;
+    type = 'elite';
   }
+  makeEnemy(type, x, z, ang + Math.PI);
+}
 
-  const hp = Math.round(baseHp * (1 + (game.wave - 1) * 0.16));
-  const e = makeInstance(kind, x, z, ang + Math.PI, 0, scale);
+type EnemyType = 'hopper' | 'chaser' | 'charger' | 'shooter' | 'splitter'
+  | 'swarm' | 'bomber' | 'healer' | 'blinker' | 'spreader' | 'elite';
+
+/** 敵の種類ごとの見た目・HP・足元リング色 */
+function enemyConfig(type: EnemyType): { kind: string; hp: number; scale: number; ring: [number, number, number, number] } {
+  const rnd = Math.random();
+  switch (type) {
+    case 'hopper': return { kind: rnd < 0.65 ? 'mushroom' : 'cube', hp: 38, scale: 0.95 + rnd * 0.14, ring: [1.0, 0.48, 0.32, 0.55] };
+    case 'chaser': return rnd < 0.55
+      ? { kind: 'cactus', hp: 50, scale: 1.0, ring: [0.95, 0.32, 0.52, 0.58] }
+      : { kind: 'tree', hp: 68, scale: 1.0, ring: [0.95, 0.32, 0.52, 0.58] };
+    case 'charger': return { kind: rnd < 0.5 ? 'car' : 'chest', hp: 58, scale: 1.0, ring: [1.0, 0.76, 0.22, 0.68] };
+    case 'shooter': return { kind: 'mushroom', hp: 40, scale: 1.0, ring: [0.75, 0.35, 1.0, 0.7] };
+    case 'splitter': return { kind: 'cube', hp: 70, scale: 1.25, ring: [0.3, 1.0, 0.55, 0.7] };
+    case 'swarm': return { kind: 'mushroom', hp: 14, scale: 0.58, ring: [1.0, 0.6, 0.8, 0.45] };
+    case 'bomber': return { kind: 'chest', hp: 34, scale: 0.85, ring: [1.0, 0.2, 0.1, 0.8] };
+    case 'healer': return { kind: 'tree', hp: 60, scale: 0.9, ring: [0.35, 1.0, 0.45, 0.85] };
+    case 'blinker': return { kind: 'cube', hp: 48, scale: 0.9, ring: [0.65, 0.3, 1.0, 0.8] };
+    case 'spreader': return { kind: 'house', hp: 90, scale: 0.8, ring: [1.0, 0.45, 0.85, 0.75] };
+    case 'elite': {
+      const kinds = ['tree', 'cactus', 'house', 'mushroom'];
+      return { kind: kinds[Math.floor(rnd * kinds.length)], hp: 300, scale: 1.55, ring: [1.0, 0.85, 0.2, 0.95] };
+    }
+  }
+}
+
+function makeEnemy(type: EnemyType, x: number, z: number, heading: number): WorldInstance {
+  const cfg = enemyConfig(type);
+  const hp = Math.round(cfg.hp * (1 + (game.wave - 1) * 0.16));
+  const e = makeInstance(cfg.kind, x, z, heading, 0, cfg.scale);
   e.isEnemy = true;
   e.hp = hp;
   e.maxHp = hp;
   e.vx = 0; e.vz = 0;
-  e.aiType = aiType;
+  e.aiType = type;
   e.aiTimer = 0.6 + Math.random() * 1.4;
   e.squash = 0.6;
   e.velSquash = 6.5;
-  e.ringColor = ring;
+  e.ringColor = cfg.ring;
+  if (type === 'elite') {
+    addPopup(x, 2.2, z, '👑 エリート出現！倒すと宝箱', '#ffd166', 1.15);
+  }
   spawnParticles(x, 0.25, z, 6, [1.0, 0.45, 0.55], 1.8);
+  return e;
+}
+
+/** 群れ：画面外から一直線に横切る小型3DGSの編隊 */
+function spawnSwarm() {
+  const p = game.player;
+  if (!p) return;
+  const ang = Math.random() * Math.PI * 2;
+  const sx = p.x + Math.cos(ang) * (viewR + 1.5);
+  const sz = p.z + Math.sin(ang) * (viewR + 1.5);
+  const dx = p.x - sx, dz = p.z - sz;
+  const d = Math.hypot(dx, dz) || 1;
+  const ux = dx / d, uz = dz / d;
+  const n = 6 + Math.min(6, Math.floor(game.wave / 2));
+  for (let k = 0; k < n; k++) {
+    const side = (k - (n - 1) / 2) * 0.75;
+    const back = (k % 2) * 0.9;
+    const e = makeEnemy('swarm', sx - uz * side - ux * back, sz + ux * side - uz * back, Math.atan2(-ux, uz));
+    e.vx = ux * 6.2; e.vz = uz * 6.2;
+    (e as any).swarmDir = [ux, uz];
+    (e as any).swarmLife = 9;
+  }
+  addPopup(p.x, 1.8, p.z, '⚠️ 3DGSの群れが接近！', '#ff8fb1', 1.05);
+}
+
+/** 爆弾魔の自爆（プレイヤーにも周囲の敵にもダメージ） */
+function explodeBomber(e: WorldInstance, hurtsPlayer: boolean) {
+  if ((e as any).exploded) return;
+  (e as any).exploded = true;
+  const R = 2.5;
+  sfx('boom');
+  game.shakeAmp = Math.max(game.shakeAmp, 0.22);
+  spawnParticles(e.x, 0.4, e.z, 26, [1.0, 0.45, 0.15], 4.2);
+  beams.push({ x0: e.x, z0: e.z, x1: e.x, z1: e.z, life: 0.35, maxLife: 0.35, color: '#ff7b2e', width: R });
+  const p = game.player;
+  if (hurtsPlayer && p && Math.hypot(p.x - e.x, p.z - e.z) < R && p.y < 0.6) hurtPlayer();
+  for (const o of instances.slice()) {
+    if (!o.isEnemy || o === e) continue;
+    const d = Math.hypot(o.x - e.x, o.z - e.z);
+    if (d < R) damageEnemy(o, 45, (o.x - e.x) / (d || 1) * 6, (o.z - e.z) / (d || 1) * 6, '💥', true);
+  }
 }
 
 function damageEnemy(
   e: WorldInstance, dmg: number, kx: number, kz: number, label?: string, isHeavy = false,
 ) {
-  if (!e.isEnemy || e.hp === undefined || e.maxHp === undefined) return;
+  if (!e.isEnemy || e.hp === undefined || e.maxHp === undefined || e.hp <= 0) return;
   e.hp = Math.max(0, e.hp - dmg);
   e.hitFlash = 1.0;
   e.wobbleAmp = Math.max(e.wobbleAmp, isHeavy ? 0.42 : 0.24);
@@ -741,15 +991,27 @@ function killEnemy(e: WorldInstance) {
   }
 
   // EXPジェム（光るドット絵スター）をドロップ
-  const gemCount = e.isBoss ? 8 : 1;
+  const gemCount = e.isBoss ? 8 : e.aiType === 'elite' ? 4 : e.aiType === 'swarm' ? (Math.random() < 0.5 ? 1 : 0) : 1;
   for (let i = 0; i < gemCount; i++) {
     const a = (i / gemCount) * Math.PI * 2 + Math.random() * 0.5;
-    const r = e.isBoss ? 0.9 + Math.random() * 0.8 : 0.1;
-    const gx = Math.max(-ISLAND_RADIUS + 1, Math.min(ISLAND_RADIUS - 1, e.x + Math.cos(a) * r));
-    const gz = Math.max(-ISLAND_RADIUS + 1, Math.min(ISLAND_RADIUS - 1, e.z + Math.sin(a) * r));
-    const st = makeInstance('star', gx, gz, Math.random() * 6.28, 1, 0.78);
-    st.isStar = true;
-    st.squash = 1.35;
+    const r = gemCount > 1 ? 0.9 + Math.random() * 0.8 : 0.1;
+    dropStar(e.x + Math.cos(a) * r, e.z + Math.sin(a) * r);
+  }
+
+  // エリートは宝箱を落とす（拾うとスキルを無料で1つ獲得）
+  if (e.aiType === 'elite' || (!e.isBoss && Math.random() < 0.004 * lv('luck'))) {
+    const tc = makeInstance('chest', e.x, e.z, Math.random() * 6.28, 1, 0.9);
+    (tc as any).isTreasure = true;
+    tc.ringColor = [1.0, 0.85, 0.2, 0.9];
+    tc.squash = 1.5;
+    addPopup(e.x, 1.6, e.z, '🎁 宝箱ドロップ！', '#ffd166', 1.15);
+  }
+  // 爆弾魔は倒されても爆発（周りの敵を巻き込む）
+  if (e.aiType === 'bomber') explodeBomber(e, false);
+  // 連鎖スタック：倒した敵からミニスキャン波
+  const chainLv = lv('chain');
+  if (chainLv > 0 && !e.isBoss) {
+    triggerScanWave(e.x, e.z, true, 1.5 + chainLv * 0.4, 10 + chainLv * 7, 4.5, 12);
   }
 
   // ボス撃破ボーナスでシールド+1回復
@@ -771,8 +1033,14 @@ function hurtPlayer() {
   sfx('hurt');
   addPopup(game.player.x, 1.4, game.player.z, '💥 被弾 -1 ❤️', '#ff5c6c', 1.22);
 
-  // 周囲の敵を弾き飛ばしてハメ死を防ぐ衝撃波
-  triggerScanWave(game.player.x, game.player.z, true, 3.6, 18, 8.5, 14);
+  // 周囲の敵を弾き飛ばしてハメ死を防ぐ衝撃波（進化「要塞装甲」なら大反撃）
+  if (lv('fortress') > 0) {
+    game.invulnTimer = 2.3;
+    triggerScanWave(game.player.x, game.player.z, true, 4.8, 120, 12, 16);
+    addPopup(game.player.x, 1.9, game.player.z, '🏰 FORTRESS COUNTER!', '#ffd166', 1.2);
+  } else {
+    triggerScanWave(game.player.x, game.player.z, true, 3.6, 18, 8.5, 14);
+  }
 
   if (game.hp <= 0) {
     endBattle('💥 シールド破損！ GAME OVER');
@@ -814,76 +1082,221 @@ function endBattle(title: string) {
   $('battle-result').hidden = false;
 }
 
-// ---------------- ローグライト3択パワーアップ ----------------
-const UPGRADE_POOL: UpgradeDef[] = [
+// ---------------- ローグライト・スキルツリー ----------------
+// 3つの枝（ドライブ／スキャン／サポート）＋ 条件を満たすと現れる「進化」スキル
+const BRANCH_INFO: Record<Branch, { label: string; color: string }> = {
+  drive: { label: '🚗 ドライブ', color: '#ffb547' },
+  scan: { label: '📡 スキャン', color: '#5ce1ff' },
+  support: { label: '🛡️ サポート', color: '#4ade80' },
+  evo: { label: '🌟 進化', color: '#f472b6' },
+};
+
+const SKILLS: SkillDef[] = [
+  // ---- 🚗 ドライブ（体当たり・機動） ----
   {
-    id: 'ram',
-    icon: '🔥',
-    title: 'ドリフト粉砕バンパー',
-    desc: 'ドリフト体当たり威力 +55% ＆ 最高速度 +10%',
-    apply: () => { game.ramMul += 0.55; game.speedMul += 0.1; },
+    id: 'ram', branch: 'drive', icon: '🔥', title: 'ドリフト粉砕バンパー', max: 5,
+    desc: () => '体当たり・ドリフト威力 +45% ＆ 最高速度 +6%',
+    apply: () => { game.ramMul += 0.45; game.speedMul += 0.06; },
   },
   {
-    id: 'sat',
-    icon: '🛸',
-    title: '自動スキャン衛星 +1',
-    desc: '自機の周囲を回転して3DGSを自動スタック軽量化する衛星を追加',
+    id: 'slam', branch: 'drive', icon: '🔨', title: 'メテオ・プレス強化', max: 5,
+    desc: () => 'ジャンプ＆空中プレス（E）の着地衝撃波ダメージ +55%',
+    apply: () => { game.slamMul += 0.55; },
+  },
+  {
+    id: 'spikes', branch: 'drive', icon: '🦔', title: 'スパイク装甲', max: 4, req: [['ram', 2]],
+    desc: (l) => `自機に触れている敵へ 0.5秒ごとに ${10 * l} ダメージのトゲ反撃`,
+  },
+  {
+    id: 'trail', branch: 'drive', icon: '🌈', title: 'ネオン轍', max: 4, req: [['ram', 1]],
+    desc: (l) => `速く走った跡にダメージ床を残す（威力 ${8 + 5 * l}・持続 ${(1.2 + 0.3 * l).toFixed(1)}秒）`,
+  },
+  {
+    id: 'quake', branch: 'drive', icon: '🌋', title: '余震プレス', max: 3, req: [['slam', 2]],
+    desc: (l) => `プレス着地のあと、広がる余震が ${l} 回追加で発生`,
+  },
+  // ---- 📡 スキャン（自動攻撃） ----
+  {
+    id: 'autopulse', branch: 'scan', icon: '📡', title: '高周波オートスキャン', max: 5,
+    desc: () => '自動で出るミニスキャン波の間隔 -20%',
+    apply: () => { game.autoPulseInterval = Math.max(0.6, game.autoPulseInterval * 0.8); },
+  },
+  {
+    id: 'nova', branch: 'scan', icon: '⚡', title: '超スキャン増幅コア', max: 5,
+    desc: () => 'スキャン波の範囲 +18% ＆ 必殺ゲージ蓄積速度 +30%',
+    apply: () => { game.waveRadiusMul += 0.18; game.novaChargeMul += 0.3; game.nova = Math.min(100, game.nova + 30); },
+  },
+  {
+    id: 'beam', branch: 'scan', icon: '🔦', title: '輪切りレーザー', max: 5,
+    desc: (l) => `近くの敵へ貫通レーザーを自動照射（${l >= 5 ? 3 : l >= 3 ? 2 : 1}本・威力 ${26 + 9 * l}）`,
+  },
+  {
+    id: 'chain', branch: 'scan', icon: '💠', title: '連鎖スタック', max: 4, req: [['autopulse', 2]],
+    desc: (l) => `敵を倒すとその場でミニスキャン波が誘爆（威力 ${10 + 7 * l}）`,
+  },
+  {
+    id: 'slicer', branch: 'scan', icon: '🪃', title: 'ホーミング・スライス', max: 5, req: [['beam', 2]],
+    desc: (l) => `敵を追いかける輪切り弾を ${l} 発ずつ発射（貫通 ${1 + Math.floor(l / 2)}）`,
+  },
+  // ---- 🛡️ サポート ----
+  {
+    id: 'sat', branch: 'support', icon: '🛸', title: '自動スキャン衛星', max: 4,
+    desc: () => '自機の周囲を回転して敵を削り、敵弾を消す衛星 +1',
     apply: () => { game.satelliteCount++; syncSatellites(); },
   },
   {
-    id: 'nova',
-    icon: '⚡',
-    title: '超スキャン増幅コア',
-    desc: 'スキャン波の範囲 +28% ＆ 必殺ゲージ蓄積速度 +35%',
-    apply: () => { game.waveRadiusMul += 0.28; game.novaChargeMul += 0.35; game.nova = Math.min(100, game.nova + 35); },
+    id: 'magnet', branch: 'support', icon: '🧲', title: '超電磁マグネット', max: 5,
+    desc: () => 'スター吸引範囲 +50%',
+    apply: () => { game.magnetMul += 0.5; },
   },
   {
-    id: 'slam',
-    icon: '🔨',
-    title: 'メテオ・プレス強化',
-    desc: 'ジャンプ＆空中プレス（E）の着地衝撃波ダメージ +65%',
-    apply: () => { game.slamMul += 0.65; },
+    id: 'armor', branch: 'support', icon: '❤️', title: 'シールド増設', max: 3,
+    desc: () => 'シールド最大値 +1 ＆ ❤️+2 回復',
+    apply: () => { game.maxHp = Math.min(9, game.maxHp + 1); game.hp = Math.min(game.maxHp, game.hp + 2); },
   },
   {
-    id: 'autopulse',
-    icon: '📡',
-    title: '高周波オートスキャン',
-    desc: '走行中に自動発射されるミニスキャン波の間隔を28%短縮',
-    apply: () => { game.autoPulseInterval = Math.max(0.65, game.autoPulseInterval * 0.72); },
+    id: 'regen', branch: 'support', icon: '🩹', title: '自己修復ナノマシン', max: 3, req: [['armor', 1]],
+    desc: (l) => `${30 - 6 * l} 秒ごとにシールド ❤️+1 自動回復`,
   },
   {
-    id: 'magnet',
-    icon: '🧲',
-    title: '超電磁マグネット＆修復',
-    desc: 'スター吸引範囲 +65% ＆ シールドを ❤️+2 回復（最大値+1）',
-    apply: () => {
-      game.magnetMul += 0.65;
-      game.maxHp = Math.min(8, game.maxHp + 1);
-      game.hp = Math.min(game.maxHp, game.hp + 2);
-    },
+    id: 'luck', branch: 'support', icon: '🍀', title: '幸運のスキャナ', max: 4, req: [['magnet', 1]],
+    desc: () => '獲得EXP +20% ＆ 宝箱ドロップ率アップ',
+    apply: () => { game.expMul += 0.2; },
+  },
+  {
+    id: 'satshot', branch: 'support', icon: '🛰️', title: '衛星砲', max: 3, req: [['sat', 2]],
+    desc: (l) => `衛星がホーミング・スライス弾を撃つ（間隔 ${(2.0 - 0.35 * l).toFixed(2)}秒）`,
+  },
+  // ---- 🌟 進化（2つのスキルを育てると出現） ----
+  {
+    id: 'singularity', branch: 'evo', icon: '🌀', title: '進化：特異点ノヴァ', max: 1, req: [['nova', 5], ['magnet', 3]],
+    desc: () => '超スキャンノヴァが周囲の敵を吸い寄せ、ダメージ 1.8倍',
+  },
+  {
+    id: 'storm', branch: 'evo', icon: '🌪️', title: '進化：衛星ストーム', max: 1, req: [['sat', 3], ['autopulse', 4]],
+    desc: () => 'オートスキャン波が全ての衛星からも同時に発生',
+  },
+  {
+    id: 'railgun', branch: 'evo', icon: '⚡', title: '進化：レールガン', max: 1, req: [['beam', 5], ['ram', 3]],
+    desc: () => 'レーザーが画面端まで届き威力1.6倍。ドリフト解放時に4方向レーザー',
+  },
+  {
+    id: 'fortress', branch: 'evo', icon: '🏰', title: '進化：要塞装甲', max: 1, req: [['spikes', 3], ['armor', 2]],
+    desc: () => '被弾時に長い無敵＋威力120の大反撃スキャン波',
   },
 ];
+const SKILL_BY_ID: Record<string, SkillDef> = Object.fromEntries(SKILLS.map((s) => [s.id, s]));
 
-function openUpgradeModal() {
+function lv(id: string): number {
+  return game.skills[id] ?? 0;
+}
+
+function skillUnlocked(s: SkillDef): boolean {
+  return (s.req ?? []).every(([id, need]) => lv(id) >= need);
+}
+
+function reqText(s: SkillDef): string {
+  return (s.req ?? []).map(([id, need]) => `${SKILL_BY_ID[id].icon}${SKILL_BY_ID[id].title} Lv${need}`).join(' ＋ ');
+}
+
+function buildChoices(): UpgradeChoice[] {
+  const avail = SKILLS.filter((s) => lv(s.id) < s.max && skillUnlocked(s));
+  const evos = avail.filter((s) => s.branch === 'evo');
+  const normal = avail.filter((s) => s.branch !== 'evo');
+  // 未取得スキルは少し出やすく、持っているスキルも育てやすい重み付きシャッフル
+  const weighted = normal
+    .map((s) => ({ s, k: Math.random() * (lv(s.id) > 0 ? 1.15 : 1.0) * (s.req ? 1.25 : 1.0) }))
+    .sort((a, b) => b.k - a.k)
+    .map((x) => x.s);
+  const picks: SkillDef[] = [];
+  if (evos.length) picks.push(evos[Math.floor(Math.random() * evos.length)]); // 進化は必ず1枠
+  for (const s of weighted) { if (picks.length >= 3) break; picks.push(s); }
+
+  const choices: UpgradeChoice[] = picks.map((s) => {
+    const cur = lv(s.id);
+    const next = cur + 1;
+    return {
+      skill: s,
+      icon: s.icon,
+      title: s.title,
+      desc: s.desc(next),
+      tag: s.branch === 'evo' ? '★ 進化' : cur === 0 ? (s.req ? '🔓 NEW（解放）' : 'NEW') : `Lv${cur} → ${next}${next === s.max ? '（MAX）' : ''}`,
+      apply: () => {
+        game.skills[s.id] = next;
+        s.apply?.(next);
+      },
+    };
+  });
+  // 取り切ってしまったときの救済カード
+  const fillers: UpgradeChoice[] = [
+    {
+      skill: null, icon: '🍖', title: 'シールド修理', desc: 'シールド ❤️+2 回復', tag: '回復',
+      apply: () => { game.hp = Math.min(game.maxHp, game.hp + 2); },
+    },
+    {
+      skill: null, icon: '💰', title: 'スコアボーナス', desc: '+2,000 pt', tag: 'ボーナス',
+      apply: () => { game.score += 2000; },
+    },
+    {
+      skill: null, icon: '⚡', title: 'ゲージ満タン', desc: '超スキャン波ゲージを100%に', tag: 'ボーナス',
+      apply: () => { game.nova = 100; },
+    },
+  ];
+  for (const f of fillers) { if (choices.length >= 3) break; choices.push(f); }
+  return choices;
+}
+
+function openUpgradeModal(source: 'level' | 'treasure' = 'level') {
   game.pausedForModal = true;
-  sfx('levelup');
-  const shuffled = UPGRADE_POOL.slice().sort(() => Math.random() - 0.5);
-  game.currentChoices = shuffled.slice(0, 3);
+  sfx(source === 'treasure' ? 'chest' : 'levelup');
+  game.currentChoices = buildChoices();
+  $('upg-title').textContent = source === 'treasure' ? '🎁 宝箱を開けた！ スキルを1つ獲得' : `⬆️ LEVEL UP!（Lv.${game.level}） スキルを選択`;
 
   const box = $('upgrade-choices');
   box.innerHTML = '';
   game.currentChoices.forEach((u, idx) => {
     const btn = document.createElement('button');
-    btn.className = 'upg-btn';
+    const br = u.skill ? BRANCH_INFO[u.skill.branch] : { label: '🎲 おまけ', color: '#aab0c4' };
+    btn.className = 'upg-btn' + (u.skill?.branch === 'evo' ? ' evo' : '');
+    btn.style.setProperty('--br', br.color);
     btn.innerHTML = `
+      <span class="upg-branch">${br.label}</span>
       <span class="upg-icon">${u.icon}</span>
       <span class="upg-title">[${idx + 1}] ${u.title}</span>
+      <span class="upg-tag">${u.tag}</span>
       <span class="upg-desc">${u.desc}</span>
     `;
     btn.onclick = () => selectUpgrade(idx);
     box.appendChild(btn);
   });
+  renderSkillTree();
   $('upgrade-modal').hidden = false;
+}
+
+/** レベルアップ画面の下に、スキルツリー全体（取得レベル・解放条件）を表示 */
+function renderSkillTree() {
+  const tree = $('skill-tree');
+  tree.innerHTML = '';
+  (['drive', 'scan', 'support', 'evo'] as Branch[]).forEach((b) => {
+    const col = document.createElement('div');
+    col.className = 'st-col';
+    col.style.setProperty('--br', BRANCH_INFO[b].color);
+    const head = document.createElement('div');
+    head.className = 'st-head';
+    head.textContent = BRANCH_INFO[b].label;
+    col.appendChild(head);
+    for (const s of SKILLS.filter((x) => x.branch === b)) {
+      const cur = lv(s.id);
+      const unlocked = skillUnlocked(s);
+      const node = document.createElement('div');
+      node.className = 'st-node' + (cur > 0 ? ' owned' : '') + (!unlocked ? ' locked' : '') + (s.req ? ' child' : '');
+      node.title = s.desc(Math.max(1, cur)) + (s.req ? `\n解放条件：${reqText(s)}` : '');
+      const pips = '●'.repeat(cur) + '○'.repeat(s.max - cur);
+      node.innerHTML = `<span class="st-ic">${unlocked ? s.icon : '🔒'}</span><span class="st-name">${s.title.replace('進化：', '')}</span><span class="st-pips">${pips}</span>`;
+      col.appendChild(node);
+    }
+    tree.appendChild(col);
+  });
 }
 
 function selectUpgrade(idx: number) {
@@ -892,20 +1305,36 @@ function selectUpgrade(idx: number) {
   u.apply();
   $('upgrade-modal').hidden = true;
   game.pausedForModal = false;
-  sfx('pulse');
+  sfx(u.skill?.branch === 'evo' ? 'win' : 'pulse');
   if (game.player) {
     triggerScanWave(game.player.x, game.player.z, true, 5.2 * game.waveRadiusMul, 36, 7.5, 13);
-    addPopup(game.player.x, 1.5, game.player.z, `${u.icon} ${u.title}!`, '#5ce1ff', 1.25);
+    addPopup(game.player.x, 1.5, game.player.z, `${u.icon} ${u.title}!`, u.skill?.branch === 'evo' ? '#f472b6' : '#5ce1ff', 1.25);
+  }
+  updateSkillBar();
+}
+
+/** HUD下段：取得済みスキルのアイコン＆レベル */
+function updateSkillBar() {
+  const bar = $('b-skills');
+  bar.innerHTML = '';
+  for (const s of SKILLS) {
+    const l = lv(s.id);
+    if (l <= 0) continue;
+    const el = document.createElement('span');
+    el.className = 'sk' + (s.branch === 'evo' ? ' evo' : '');
+    el.title = `${s.title} Lv${l}`;
+    el.textContent = s.branch === 'evo' ? s.icon : `${s.icon}${l}`;
+    bar.appendChild(el);
   }
 }
 
 function gainExp(amount: number) {
-  game.exp += amount;
+  game.exp += amount * game.expMul;
   if (game.exp >= game.nextExp && !game.battleOver) {
     game.exp -= game.nextExp;
     game.level++;
-    game.nextExp = Math.round(game.nextExp * 1.38 + 3);
-    openUpgradeModal();
+    game.nextExp = Math.round(game.nextExp * 1.3 + 3);
+    openUpgradeModal('level');
   }
 }
 
@@ -981,6 +1410,155 @@ function releaseDriftBurst() {
   if (game.mode === 'battle') {
     triggerScanWave(p.x, p.z, true, 3.6 * game.waveRadiusMul, 38 * game.ramMul, 7.5, 14);
     addPopup(p.x, 1.1, p.z, '💨 DRIFT BURST!', '#5ce1ff', 1.08);
+    if (lv('railgun') > 0) {
+      for (let k = 0; k < 4; k++) {
+        const a = p.heading + (k * Math.PI) / 2;
+        fireBeam(p.x, p.z, -Math.sin(a), Math.cos(a), 18, (26 + 9 * lv('beam')) * 1.6, '#f472b6');
+      }
+    }
+  }
+}
+
+/** 輪切りレーザー：線分上の敵すべてに貫通ダメージ */
+function fireBeam(x: number, z: number, dx: number, dz: number, len: number, dmg: number, color = '#5ce1ff') {
+  const d = Math.hypot(dx, dz) || 1;
+  const ux = dx / d, uz = dz / d;
+  for (const e of instances.slice()) {
+    if (!e.isEnemy) continue;
+    const rx = e.x - x, rz = e.z - z;
+    const t = rx * ux + rz * uz;
+    if (t < 0 || t > len) continue;
+    const perp = Math.abs(rx * uz - rz * ux);
+    if (perp < e.asset.radius * e.scale + 0.35) damageEnemy(e, dmg, ux * 4, uz * 4);
+  }
+  beams.push({ x0: x, z0: z, x1: x + ux * len, z1: z + uz * len, life: 0.22, maxLife: 0.22, color, width: 0.18 });
+}
+
+function fireSlicer(x: number, z: number, ang: number, dmg: number, pierce: number) {
+  pShots.push({ x, z, vx: Math.cos(ang) * 8.5, vz: Math.sin(ang) * 8.5, life: 2.4, dmg, pierce, hit: new Set() });
+}
+
+function nearestEnemies(x: number, z: number, n: number, maxD: number): WorldInstance[] {
+  return instances
+    .filter((e) => e.isEnemy && Math.hypot(e.x - x, e.z - z) < maxD)
+    .sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))
+    .slice(0, n);
+}
+
+/** スキルツリーの自動攻撃・パッシブを1フレーム進める */
+function stepSkills(dt: number, p: WorldInstance) {
+  // 🔦 輪切りレーザー
+  const beamLv = lv('beam');
+  if (beamLv > 0) {
+    game.beamTimer -= dt;
+    if (game.beamTimer <= 0) {
+      game.beamTimer = Math.max(0.75, 2.5 - beamLv * 0.28);
+      const rail = lv('railgun') > 0;
+      const targets = nearestEnemies(p.x, p.z, beamLv >= 5 ? 3 : beamLv >= 3 ? 2 : 1, rail ? 18 : 10);
+      for (const t of targets) {
+        fireBeam(p.x, p.z, t.x - p.x, t.z - p.z, rail ? 18 : 8 + beamLv, (26 + 9 * beamLv) * (rail ? 1.6 : 1), rail ? '#f472b6' : '#5ce1ff');
+      }
+      if (targets.length) sfx('laser');
+    }
+  }
+
+  // 🪃 ホーミング・スライス
+  const slLv = lv('slicer');
+  if (slLv > 0) {
+    game.slicerTimer -= dt;
+    if (game.slicerTimer <= 0) {
+      game.slicerTimer = Math.max(0.7, 1.9 - slLv * 0.2);
+      for (let k = 0; k < slLv; k++) fireSlicer(p.x, p.z, (k / slLv) * Math.PI * 2 + game.survivalTime, 16 + slLv * 5, 1 + Math.floor(slLv / 2));
+    }
+  }
+
+  // 🛰️ 衛星砲
+  const ssLv = lv('satshot');
+  if (ssLv > 0 && satellites.length) {
+    game.satShotTimer -= dt;
+    if (game.satShotTimer <= 0) {
+      game.satShotTimer = 2.0 - 0.35 * ssLv;
+      for (const s of satellites) fireSlicer(s.x, s.z, Math.atan2(s.z - p.z, s.x - p.x), 14 + ssLv * 6, 1);
+    }
+  }
+
+  // 追尾弾の移動・命中
+  for (let i = pShots.length - 1; i >= 0; i--) {
+    const s = pShots[i];
+    s.life -= dt;
+    const tgt = nearestEnemies(s.x, s.z, 3, 7).find((e) => !s.hit.has(e.id));
+    if (tgt) {
+      const dx = tgt.x - s.x, dz = tgt.z - s.z, d = Math.hypot(dx, dz) || 1;
+      s.vx += (dx / d * 10 - s.vx) * Math.min(1, dt * 5);
+      s.vz += (dz / d * 10 - s.vz) * Math.min(1, dt * 5);
+    }
+    s.x += s.vx * dt;
+    s.z += s.vz * dt;
+    for (const e of instances) {
+      if (!e.isEnemy || s.hit.has(e.id)) continue;
+      if (Math.hypot(e.x - s.x, e.z - s.z) < e.asset.radius * e.scale + 0.3) {
+        s.hit.add(e.id);
+        s.pierce--;
+        damageEnemy(e, s.dmg, s.vx * 0.3, s.vz * 0.3);
+        spawnParticles(s.x, 0.4, s.z, 3, [0.36, 0.95, 1.0], 1.4);
+        break;
+      }
+    }
+    if (s.life <= 0 || s.pierce < 0) pShots.splice(i, 1);
+  }
+
+  // 🦔 スパイク装甲：触れている敵へ定期ダメージ
+  const spLv = lv('spikes');
+  if (spLv > 0) {
+    game.auraTimer -= dt;
+    if (game.auraTimer <= 0) {
+      game.auraTimer = 0.5;
+      for (const e of instances.slice()) {
+        if (!e.isEnemy) continue;
+        const dx = e.x - p.x, dz = e.z - p.z, d = Math.hypot(dx, dz) || 1;
+        if (d < p.asset.radius * p.scale + e.asset.radius * e.scale + 0.45) damageEnemy(e, 10 * spLv, dx / d * 3, dz / d * 3);
+      }
+    }
+  }
+
+  // 🌈 ネオン轍
+  const trLv = lv('trail');
+  if (trLv > 0) {
+    game.trailTimer -= dt;
+    if (game.trailTimer <= 0 && Math.hypot(game.vx, game.vz) > 3.5 && p.y < 0.1) {
+      game.trailTimer = 0.14;
+      const life = 1.2 + 0.3 * trLv;
+      puddles.push({ x: p.x, z: p.z, r: 0.75 + 0.08 * trLv, life, maxLife: life, tick: 0, dmg: 8 + 5 * trLv });
+    }
+  }
+  for (let i = puddles.length - 1; i >= 0; i--) {
+    const pd = puddles[i];
+    pd.life -= dt;
+    pd.tick -= dt;
+    if (pd.tick <= 0) {
+      pd.tick = 0.35;
+      for (const e of instances.slice()) {
+        if (e.isEnemy && Math.hypot(e.x - pd.x, e.z - pd.z) < pd.r + e.asset.radius * e.scale * 0.5) damageEnemy(e, pd.dmg, 0, 0);
+      }
+    }
+    if (pd.life <= 0) puddles.splice(i, 1);
+  }
+
+  // 🩹 自己修復
+  const rgLv = lv('regen');
+  if (rgLv > 0 && game.hp < game.maxHp) {
+    game.regenTimer += dt;
+    if (game.regenTimer >= 30 - 6 * rgLv) {
+      game.regenTimer = 0;
+      game.hp++;
+      addPopup(p.x, 1.5, p.z, '🩹 +1 ❤️', '#ff758f', 1.05);
+    }
+  }
+
+  // 遅延実行（余震など）
+  for (let i = delayed.length - 1; i >= 0; i--) {
+    delayed[i].t -= dt;
+    if (delayed[i].t <= 0) { const fn = delayed[i].fn; delayed.splice(i, 1); fn(); }
   }
 }
 
@@ -1019,7 +1597,17 @@ function firePlayerScanWave() {
     game.hitstop = 0.045;
     game.shakeAmp = 0.3;
     sfx('nova');
-    triggerScanWave(ox, oz, true, ISLAND_RADIUS * 2.25, 95 * (1 + (game.level - 1) * 0.12), 10.5, 13.5);
+    const sing = lv('singularity') > 0;
+    if (sing) {
+      // 特異点ノヴァ：周囲の敵を自機の方へ吸い寄せてから一掃
+      for (const e of instances) {
+        if (!e.isEnemy || e.isBoss) continue;
+        const dx = ox - e.x, dz = oz - e.z, d = Math.hypot(dx, dz) || 1;
+        if (d < viewR * 1.2) { e.vx = dx / d * Math.min(16, d * 2.2); e.vz = dz / d * Math.min(16, d * 2.2); }
+      }
+      addPopup(ox, 2.0, oz, '🌀 SINGULARITY!', '#f472b6', 1.35);
+    }
+    triggerScanWave(ox, oz, true, ISLAND_RADIUS * 2.25, 95 * (1 + (game.level - 1) * 0.12) * (sing ? 1.8 : 1), sing ? -6 : 10.5, sing ? 9 : 13.5);
     addPopup(ox, 1.6, oz, '⚡ SUPER SCAN NOVA!!', '#5ce1ff', 1.45);
   } else if (game.nova >= 30) {
     // 30%消費で中範囲タクティカル・スキャン波
@@ -1137,6 +1725,7 @@ function handleDioramaClick(clientX: number, clientY: number) {
 function setPlayMode(mode: PlayMode) {
   game.mode = mode;
   game.pausedForModal = false;
+  clearFieldState();
   $('play-modes').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
   $('battle-hud').hidden = mode !== 'battle';
   $('sandbox-bar').hidden = mode !== 'sandbox';
@@ -1514,8 +2103,14 @@ function stepWorld(dt: number) {
       }
       if (!boosting && game.driftCharge > 0) game.driftCharge = Math.max(0, game.driftCharge - dt * 2.5);
 
-      cam.x += (p.x * 0.44 - cam.x) * Math.min(1, dt * 5.5);
-      cam.z += (p.z * 0.44 - cam.z) * Math.min(1, dt * 5.5);
+      if (game.mode === 'battle') {
+        // スクロールステージ：自機を中心に、進行方向を少し先読みして追従
+        cam.x += (p.x + game.vx * 0.22 - cam.x) * Math.min(1, dt * 6);
+        cam.z += (p.z + game.vz * 0.22 - cam.z) * Math.min(1, dt * 6);
+      } else {
+        cam.x += (p.x * 0.44 - cam.x) * Math.min(1, dt * 5.5);
+        cam.z += (p.z * 0.44 - cam.z) * Math.min(1, dt * 5.5);
+      }
     } else {
       game.vx *= Math.exp(-6 * dt);
       game.vz *= Math.exp(-6 * dt);
@@ -1550,15 +2145,27 @@ function stepWorld(dt: number) {
             const dmg = (wasSlam ? 58 : 28) * game.slamMul;
             triggerScanWave(p.x, p.z, true, rad, dmg, 9.0, 15);
             if (wasSlam) addPopup(p.x, 1.1, p.z, '🔨 METEOR SLAM!', '#ffb547', 1.18);
+            const qLv = wasSlam ? lv('quake') : 0;
+            const sx = p.x, sz = p.z;
+            for (let k = 1; k <= qLv; k++) {
+              delayed.push({
+                t: 0.26 * k,
+                fn: () => {
+                  triggerScanWave(sx, sz, true, rad * (1 + 0.4 * k), dmg * 0.6, 6, 15);
+                  game.shakeAmp = Math.max(game.shakeAmp, 0.14);
+                  sfx('slam');
+                },
+              });
+            }
           }
         }
       }
     }
 
-    // 台座端のバウンス
+    // 台座端のバウンス（バトルはスクロールステージなので端がない）
     const rFromCenter = Math.hypot(p.x, p.z);
     const maxR = ISLAND_RADIUS - p.asset.radius * 0.88;
-    if (rFromCenter > maxR) {
+    if (game.mode !== 'battle' && rFromCenter > maxR) {
       const nx = p.x / rFromCenter, nz = p.z / rFromCenter;
       p.x = nx * maxR;
       p.z = nz * maxR;
@@ -1582,6 +2189,19 @@ function stepWorld(dt: number) {
       clearWave();
     }
 
+    game.survivalTime += dt;
+    updateChunks(p.x, p.z);
+    stepSkills(dt, p);
+
+    // 群れイベント（WAVE2以降、一定間隔で画面を横切る編隊）
+    if (game.wave >= 2 && game.intermission <= 0) {
+      game.swarmTimer -= dt;
+      if (game.swarmTimer <= 0) {
+        game.swarmTimer = Math.max(8, 18 - game.wave * 0.8);
+        spawnSwarm();
+      }
+    }
+
     // 時間経過で必殺ゲージが少しずつチャージ、コンボ減衰
     game.nova = Math.min(100, game.nova + dt * 4.2 * game.novaChargeMul);
     if (game.comboTimer > 0) {
@@ -1593,7 +2213,11 @@ function stepWorld(dt: number) {
     game.autoPulseTimer -= dt;
     if (game.autoPulseTimer <= 0) {
       game.autoPulseTimer = game.autoPulseInterval;
-      triggerScanWave(p.x, p.z, true, 2.95 * game.waveRadiusMul, 22 * (1 + (game.level - 1) * 0.12), 4.2, 11.5);
+      const apDmg = 22 * (1 + (game.level - 1) * 0.12);
+      triggerScanWave(p.x, p.z, true, 2.95 * game.waveRadiusMul, apDmg, 4.2, 11.5);
+      if (lv('storm') > 0) {
+        for (const s of satellites) triggerScanWave(s.x, s.z, true, 2.2 * game.waveRadiusMul, apDmg * 0.8, 3.5, 11.5);
+      }
     }
 
     // 自動スキャン衛星の周回＆接触ダメージ
@@ -1680,6 +2304,98 @@ function stepWorld(dt: number) {
           e.vx += ux * 4.5 * dt;
           e.vz += uz * 4.5 * dt;
         }
+      } else if (e.aiType === 'swarm') {
+        // 群れ：決まった方向へ一直線に横切り、しばらくすると去っていく
+        const sd = ((e as any).swarmDir as [number, number] | undefined) ?? [ux, uz];
+        e.vx += (sd[0] * 6.2 - e.vx) * Math.min(1, dt * 3);
+        e.vz += (sd[1] * 6.2 - e.vz) * Math.min(1, dt * 3);
+        (e as any).swarmLife = ((e as any).swarmLife ?? 9) - dt;
+        if ((e as any).swarmLife <= 0) (e as any).despawn = true;
+      } else if (e.aiType === 'bomber') {
+        // 爆弾魔：近づくと導火線に点火 → 0.9秒後に周囲ごと自爆
+        const fuse = (e as any).fuse as number | undefined;
+        if (fuse !== undefined) {
+          const nf = fuse - dt;
+          (e as any).fuse = nf;
+          e.wobbleAmp = Math.max(e.wobbleAmp, 0.3);
+          e.hitFlash = (Math.floor(nf * 14) & 1) ? 0.8 : 0;
+          e.ringColor = [1.0, 0.2, 0.1, 0.55 + 0.45 * Math.sin(performance.now() * 0.04)];
+          e.vx *= Math.exp(-6 * dt);
+          e.vz *= Math.exp(-6 * dt);
+          if (nf <= 0) {
+            explodeBomber(e, true);
+            (e as any).despawn = true;
+          }
+        } else {
+          const spd = 3.3 + game.wave * 0.1;
+          e.vx += ux * spd * 4.2 * dt;
+          e.vz += uz * spd * 4.2 * dt;
+          if (dist < 1.9) {
+            (e as any).fuse = 0.9;
+            addPopup(e.x, 1.4, e.z, '💣 点火！離れろ！', '#ff7b2e', 1.0);
+          }
+        }
+      } else if (e.aiType === 'healer') {
+        // ヒーラー：後方から仲間の3DGSを修復（スタック化を元に戻す）
+        const want = 6.5;
+        const radial = dist > want + 0.8 ? 1 : dist < want - 0.8 ? -1 : 0;
+        e.vx += (ux * radial * 3.0 + uz * 1.2) * dt * 2.2;
+        e.vz += (uz * radial * 3.0 - ux * 1.2) * dt * 2.2;
+        if ((e.aiTimer ?? 0) <= 0) {
+          e.aiTimer = 3.2;
+          let healed = 0;
+          for (const o of enemies) {
+            if (o === e || o.hp === undefined || o.maxHp === undefined || o.hp <= 0) continue;
+            if (Math.hypot(o.x - e.x, o.z - e.z) > 4.5 || o.hp >= o.maxHp) continue;
+            o.hp = Math.min(o.maxHp, o.hp + o.maxHp * 0.3);
+            o.morph = o.morphTarget = Math.max(0, Math.min(0.96, 1 - o.hp / o.maxHp));
+            spawnParticles(o.x, 0.6, o.z, 5, [0.35, 1.0, 0.45], 1.4);
+            healed++;
+          }
+          if (healed) addPopup(e.x, 1.8, e.z, `💚 ${healed}体を3DGSに修復`, '#4ade80', 0.95);
+          e.squash = 1.25;
+        }
+      } else if (e.aiType === 'blinker') {
+        // ワープ：震えて予告したあと、自機のすぐそばへ瞬間移動して突っ込む
+        if ((e.aiTimer ?? 0) <= 0) {
+          if (!(e as any).blinkCharging) {
+            (e as any).blinkCharging = true;
+            e.aiTimer = 0.6;
+          } else {
+            (e as any).blinkCharging = false;
+            e.aiTimer = 3.0 + Math.random();
+            spawnParticles(e.x, 0.5, e.z, 10, [0.65, 0.3, 1.0], 2.2);
+            const a = Math.random() * Math.PI * 2;
+            e.x = p.x + Math.cos(a) * 3.0;
+            e.z = p.z + Math.sin(a) * 3.0;
+            e.vx = -Math.cos(a) * 5.5;
+            e.vz = -Math.sin(a) * 5.5;
+            e.squash = 1.4;
+            spawnParticles(e.x, 0.5, e.z, 10, [0.65, 0.3, 1.0], 2.2);
+          }
+        } else if ((e as any).blinkCharging) {
+          e.wobbleAmp = Math.max(e.wobbleAmp, 0.28);
+          e.hitFlash = 0.5;
+        } else {
+          e.vx += ux * 1.6 * 4.2 * dt;
+          e.vz += uz * 1.6 * 4.2 * dt;
+        }
+      } else if (e.aiType === 'spreader') {
+        // 拡散砲台：距離を取りながら5方向の扇状弾
+        const want = 7;
+        const radial = dist > want + 0.8 ? 1 : dist < want - 0.8 ? -1 : 0;
+        e.vx += ux * radial * 2.6 * dt * 2.2;
+        e.vz += uz * radial * 2.6 * dt * 2.2;
+        if ((e.aiTimer ?? 0) < 0.5 && (e.aiTimer ?? 0) > 0) e.wobbleAmp = Math.max(e.wobbleAmp, 0.14);
+        if ((e.aiTimer ?? 0) <= 0) {
+          e.aiTimer = Math.max(2.2, 3.6 - game.wave * 0.08);
+          const base = Math.atan2(uz, ux);
+          for (let k = -2; k <= 2; k++) {
+            const a = base + k * 0.26;
+            fireProjectile(e.x, e.z, Math.cos(a), Math.sin(a), 4.0 + game.wave * 0.1);
+          }
+          e.squash = 1.25;
+        }
       } else if (e.aiType === 'boss') {
         const enraged = (e.hp ?? 1) / (e.maxHp ?? 1) < 0.5;
         const bSpd = (1.75 + game.wave * 0.06) * (enraged ? 1.3 : 1);
@@ -1737,14 +2453,20 @@ function stepWorld(dt: number) {
         e.heading = Math.atan2(-e.vx, e.vz);
       }
 
-      // 台座内に収める
-      const er = Math.hypot(e.x, e.z);
-      const emax = ISLAND_RADIUS - e.asset.radius * e.scale * 0.75;
-      if (er > emax) {
-        e.x = (e.x / er) * emax;
-        e.z = (e.z / er) * emax;
+      // スクロールで置いていかれた敵は、自機の進行方向の画面外へ回り込ませる
+      if (!e.isBoss && Math.hypot(p.x - e.x, p.z - e.z) > viewR * 1.7 + 3) {
+        if (e.aiType === 'swarm') {
+          (e as any).despawn = true;
+        } else {
+          const moving = Math.hypot(game.vx, game.vz) > 1;
+          const a = (moving ? Math.atan2(game.vz, game.vx) : Math.random() * Math.PI * 2) + (Math.random() - 0.5) * 1.6;
+          e.x = p.x + Math.cos(a) * (viewR + 1.2);
+          e.z = p.z + Math.sin(a) * (viewR + 1.2);
+          e.vx = 0; e.vz = 0;
+        }
       }
     }
+    for (const e of enemies) if ((e as any).despawn) removeInstance(e);
 
     // 敵同士の軽い押し合い（1箇所に重なりすぎないよう分散）
     for (let i = 0; i < enemies.length; i++) {
@@ -1768,7 +2490,7 @@ function stepWorld(dt: number) {
       pr.life -= dt;
       pr.x += pr.vx * dt;
       pr.z += pr.vz * dt;
-      if (pr.life <= 0 || Math.hypot(pr.x, pr.z) > ISLAND_RADIUS + 0.5) { projectiles.splice(i, 1); continue; }
+      if (pr.life <= 0) { projectiles.splice(i, 1); continue; }
       if (Math.hypot(pr.x - p.x, pr.z - p.z) < 0.62 && p.y < 0.55) {
         projectiles.splice(i, 1);
         hurtPlayer();
@@ -1803,8 +2525,20 @@ function stepWorld(dt: number) {
       const dx = p.x - o.x, dz = p.z - o.z;
       const dist = Math.hypot(dx, dz);
 
+      // 宝箱：拾うとスキルを1つ無料獲得
+      if ((o as any).isTreasure) {
+        o.heading += dt * 1.5;
+        if (dist < 1.25 && game.mode === 'battle' && !game.battleOver) {
+          instances.splice(i, 1);
+          spawnParticles(o.x, 0.5, o.z, 24, [1.0, 0.85, 0.25], 3.4);
+          openUpgradeModal('treasure');
+        }
+        continue;
+      }
+
       // 光るドット絵スター（EXP＆ゲージ回収マグネット）
       if (o.isStar) {
+        if (game.mode === 'battle' && dist > viewR * 2.2) { instances.splice(i, 1); continue; }
         const magR = 2.8 * game.magnetMul;
         if (dist < magR && dist > 1e-3) {
           const pull = (1 - dist / magR) * 12.5 * dt;
@@ -1954,6 +2688,13 @@ function stepWorld(dt: number) {
           const styleChanged = w.toPixel && inst.targetStyle !== nextStyle;
           if (w.toPixel) inst.targetStyle = nextStyle;
           if (inst.morphTarget !== target || styleChanged) {
+            // バトル中、ステージの飾り3DGSを初めてスタック化するとボーナス（たまにスターも出る）
+            if (game.mode === 'battle' && (inst as any).isDecor && !(inst as any).decorScanned && w.toPixel && w.damage > 0) {
+              (inst as any).decorScanned = true;
+              game.score += 30;
+              game.nova = Math.min(100, game.nova + 2 * game.novaChargeMul);
+              if (Math.random() < 0.3 + 0.08 * lv('luck')) dropStar(inst.x + 0.6, inst.z + 0.3);
+            }
             if (styleChanged && inst.morph >= 0.95) inst.morph = 0.05;
             if (w.toPixel) addSliceBurst(inst, nextStyle);
             inst.morphTarget = target;
@@ -1989,6 +2730,10 @@ function stepWorld(dt: number) {
     sliceBursts[i].life -= dt;
     if (sliceBursts[i].life <= 0) sliceBursts.splice(i, 1);
   }
+  for (let i = beams.length - 1; i >= 0; i--) {
+    beams[i].life -= dt;
+    if (beams[i].life <= 0) beams.splice(i, 1);
+  }
   if (banner) {
     banner.life -= dt;
     if (banner.life <= 0) banner = null;
@@ -2002,6 +2747,9 @@ function updateBattleHud(enemyUncompressedBytes: number) {
     : game.intermission > 0 ? `${game.wave} CLEAR` : `${game.wave}（${Math.min(game.waveKills, game.waveQuota)}/${game.waveQuota}）`;
   $('b-hp').textContent = '❤️'.repeat(Math.max(0, game.hp)) + '🖤'.repeat(Math.max(0, game.maxHp - game.hp));
   $('b-kills').textContent = String(game.kills);
+  const t = Math.floor(game.survivalTime);
+  $('b-time').textContent = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  $('b-stage').textContent = BIOMES[game.biome % BIOMES.length].name;
   $('b-score').textContent = game.score.toLocaleString();
 
   const enemyMB = enemyUncompressedBytes / 1048576;
@@ -2175,6 +2923,112 @@ function drawPaneLabel(rp: RenderedPane, H: number, dpr: number) {
 
 function drawWorldFx(W: number, H: number, renderCam: WorldCamera, dpr: number) {
   const sp = Math.sin(renderCam.pitch);
+
+  // ネオン轍（地面のダメージ床）
+  for (const pd of puddles) {
+    const [cx, cy] = world.project(pd.x, 0.02, pd.z, renderCam, W, H);
+    const a = Math.min(1, pd.life / pd.maxLife * 1.5) * 0.45;
+    fxCtx.save();
+    fxCtx.fillStyle = `rgba(120,240,255,${a.toFixed(3)})`;
+    fxCtx.beginPath();
+    fxCtx.ellipse(cx, cy, pd.r * renderCam.ppu, pd.r * renderCam.ppu * sp, 0, 0, Math.PI * 2);
+    fxCtx.fill();
+    fxCtx.restore();
+  }
+
+  // スパイク装甲の範囲
+  if (game.player && game.mode === 'battle' && lv('spikes') > 0) {
+    const p = game.player;
+    const rr = p.asset.radius * p.scale + 0.85;
+    const [cx, cy] = world.project(p.x, 0.03, p.z, renderCam, W, H);
+    fxCtx.save();
+    fxCtx.strokeStyle = 'rgba(255,181,71,0.75)';
+    fxCtx.lineWidth = 2 * dpr;
+    fxCtx.setLineDash([5 * dpr, 4 * dpr]);
+    fxCtx.lineDashOffset = -performance.now() * 0.02;
+    fxCtx.beginPath();
+    fxCtx.ellipse(cx, cy, rr * renderCam.ppu, rr * renderCam.ppu * sp, 0, 0, Math.PI * 2);
+    fxCtx.stroke();
+    fxCtx.restore();
+  }
+
+  // 輪切りレーザー＆爆発
+  for (const bm of beams) {
+    const t = bm.life / bm.maxLife;
+    fxCtx.save();
+    fxCtx.globalAlpha = Math.max(0, t);
+    if (bm.x0 === bm.x1 && bm.z0 === bm.z1) {
+      // 爆発（半径 width の閃光）
+      const [cx, cy] = world.project(bm.x0, 0.05, bm.z0, renderCam, W, H);
+      const r = bm.width * (1.2 - t * 0.2) * renderCam.ppu;
+      const g = fxCtx.createRadialGradient(cx, cy, 0, cx, cy, r);
+      g.addColorStop(0, 'rgba(255,255,220,0.95)');
+      g.addColorStop(0.45, 'rgba(255,140,40,0.7)');
+      g.addColorStop(1, 'rgba(255,60,20,0)');
+      fxCtx.fillStyle = g;
+      fxCtx.beginPath();
+      fxCtx.ellipse(cx, cy, r, r * Math.max(0.5, sp), 0, 0, Math.PI * 2);
+      fxCtx.fill();
+    } else {
+      const [ax, ay] = world.project(bm.x0, 0.5, bm.z0, renderCam, W, H);
+      const [bx, by] = world.project(bm.x1, 0.5, bm.z1, renderCam, W, H);
+      fxCtx.lineCap = 'round';
+      fxCtx.shadowColor = bm.color;
+      fxCtx.shadowBlur = 14 * dpr;
+      fxCtx.strokeStyle = bm.color;
+      fxCtx.lineWidth = bm.width * renderCam.ppu * (0.6 + t);
+      fxCtx.beginPath(); fxCtx.moveTo(ax, ay); fxCtx.lineTo(bx, by); fxCtx.stroke();
+      fxCtx.strokeStyle = '#ffffff';
+      fxCtx.lineWidth = bm.width * renderCam.ppu * 0.35;
+      fxCtx.beginPath(); fxCtx.moveTo(ax, ay); fxCtx.lineTo(bx, by); fxCtx.stroke();
+    }
+    fxCtx.restore();
+  }
+
+  // ホーミング・スライス弾（回転する輪切り板）
+  for (const s of pShots) {
+    const [sx, sy] = world.project(s.x, 0.5, s.z, renderCam, W, H);
+    const r = 0.2 * renderCam.ppu;
+    fxCtx.save();
+    fxCtx.translate(sx, sy);
+    fxCtx.rotate(performance.now() * 0.02 + s.x);
+    fxCtx.fillStyle = 'rgba(92,225,255,0.9)';
+    fxCtx.strokeStyle = '#ffffff';
+    fxCtx.lineWidth = 1.5 * dpr;
+    fxCtx.beginPath();
+    fxCtx.moveTo(0, -r); fxCtx.lineTo(r * 0.6, 0); fxCtx.lineTo(0, r); fxCtx.lineTo(-r * 0.6, 0); fxCtx.closePath();
+    fxCtx.fill(); fxCtx.stroke();
+    fxCtx.restore();
+  }
+
+  // 画面外のボス・エリート・宝箱の方向を示す矢印
+  if (game.mode === 'battle') {
+    for (const inst of instances) {
+      const isTreasure = (inst as any).isTreasure;
+      if (!inst.isBoss && inst.aiType !== 'elite' && !isTreasure) continue;
+      const [sx, sy] = world.project(inst.x, 0.5, inst.z, renderCam, W, H);
+      const m = 24 * dpr;
+      if (sx > m && sx < W - m && sy > m && sy < H - m) continue;
+      const cx = W / 2, cy = H / 2;
+      const ang = Math.atan2(sy - cy, sx - cx);
+      const k = Math.min((W / 2 - m) / Math.max(1e-3, Math.abs(Math.cos(ang))), (H / 2 - m) / Math.max(1e-3, Math.abs(Math.sin(ang))));
+      const ax = cx + Math.cos(ang) * k, ay = cy + Math.sin(ang) * k;
+      fxCtx.save();
+      fxCtx.translate(ax, ay);
+      fxCtx.rotate(ang);
+      fxCtx.fillStyle = inst.isBoss ? '#ff5c6c' : '#ffd166';
+      fxCtx.strokeStyle = 'rgba(0,0,0,0.8)';
+      fxCtx.lineWidth = 2 * dpr;
+      fxCtx.beginPath();
+      fxCtx.moveTo(12 * dpr, 0); fxCtx.lineTo(-8 * dpr, -9 * dpr); fxCtx.lineTo(-8 * dpr, 9 * dpr); fxCtx.closePath();
+      fxCtx.fill(); fxCtx.stroke();
+      fxCtx.rotate(-ang);
+      fxCtx.font = `${Math.round(14 * dpr)}px sans-serif`;
+      fxCtx.textAlign = 'center';
+      fxCtx.fillText(inst.isBoss ? '💀' : isTreasure ? '🎁' : '👑', -Math.cos(ang) * 20 * dpr, -Math.sin(ang) * 20 * dpr + 5 * dpr);
+      fxCtx.restore();
+    }
+  }
 
   // ボスの衝撃波リング（地面）
   for (const hz of hazards) {
@@ -2489,6 +3343,13 @@ function loop() {
 
   const minSide = Math.min(w, h);
   cam.ppu = (minSide / 19.5) * zoomMul;
+  {
+    // 画面の隅までの地面上の距離（敵はこの外側から湧く）
+    const sp = Math.max(0.25, Math.sin(cam.pitch));
+    const halfW = w / 2 / cam.ppu;
+    const halfD = (0.53 * h) / (cam.ppu * sp);
+    viewR = Math.max(9, Math.min(28, Math.hypot(halfW, halfD)));
+  }
 
   stepWorld(dt);
 
@@ -2531,11 +3392,13 @@ function loop() {
   for (const pane of panes) {
     const paneMin = panes.length === 1 ? Math.min(pane.w, h) : Math.min(pane.w * 1.18, h);
     const paneCam: WorldCamera = { ...renderCam, ppu: (paneMin / 19.5) * zoomMul };
+    const battle = game.mode === 'battle';
     const st = world.render({
       width: pane.w, height: h, cam: paneCam, instances, waves, particles,
       explodeMul: game.explodeMul, outline: game.outline,
-      themeBg: th.bg, islandPalette: th.island,
+      themeBg: th.bg, islandPalette: battle ? stagePalette() : th.island,
       viewportX: pane.x, styleOverride: pane.override, manageTiming: false,
+      ground: battle ? 'field' : 'island',
     });
     rendered.push({ pane, cam: paneCam, stats: st });
   }
