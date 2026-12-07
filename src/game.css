@@ -216,7 +216,7 @@ body.in-battle #quick-box { top: 214px; }
 }
 
 /* ---- モーダル＆3択パワーアップカード ---- */
-#upgrade-modal, #battle-result, #summon-modal, #loading-overlay {
+#upgrade-modal, #battle-result, #summon-modal, #loading-overlay, #pause-modal {
   position: absolute; inset: 0; z-index: 30;
   background: rgba(8, 10, 15, 0.75); backdrop-filter: blur(6px);
   display: flex; align-items: center; justify-content: center; padding: 16px;

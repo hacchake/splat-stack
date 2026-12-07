@@ -173,6 +173,14 @@
     </aside>
 
     <!-- レベルアップ3択モーダル -->
+    <div id="pause-modal" hidden>
+      <div class="card">
+        <h2>⏸ ポーズ中</h2>
+        <p>P キーか Esc キー、または下のボタンで再開します</p>
+        <button id="btn-resume" class="primary">▶ 再開する</button>
+      </div>
+    </div>
+
     <div id="upgrade-modal" hidden>
       <div class="card wide">
         <h2 id="upg-title">⬆️ LEVEL UP! スキルを選択</h2>
@@ -223,11 +231,12 @@
         <button id="act-jump">🔨 ジャンプ/踏潰し<kbd>E</kbd></button>
         <button id="act-boost">🔥 ドリフト体当り<kbd>Shift</kbd></button>
         <button id="act-pulse" class="accent">⚡ 超スキャン波<kbd>Space</kbd></button>
+        <button id="act-pause" title="ゲームを一時停止します（P / Esc）">⏸ ポーズ<kbd>P</kbd></button>
       </div>
     </div>
 
     <div id="controls-hint">
-⌨️ WASD/矢印：運転 ｜ Shift長押し：ドリフト ｜ E：ジャンプ＆空中プレス ｜ Space：超スキャン波 ｜ F：カーソル追従 ON/OFF<br />
+⌨️ WASD/矢印：運転 ｜ Shift長押し：ドリフト ｜ E：ジャンプ＆空中プレス ｜ Space：超スキャン波 ｜ F：カーソル追従 ON/OFF ｜ P・Esc：ポーズ<br />
       🖱️ 左クリック：ジャンプ＆空中プレス ｜ 右クリック長押し：ドリフト体当たり ｜ 中ボタンドラッグ：視点回転 ｜ （追従ONなら）カーソルの方へ走る
     </div>
 

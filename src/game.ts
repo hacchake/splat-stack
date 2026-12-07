@@ -350,6 +350,8 @@ const game = {
   recording: false,
   recCancel: false,
   pausedForModal: false,
+  /** プレイヤーが自分で止めたポーズ（pausedForModal と一緒に立てる） */
+  userPaused: false,
   viewMode: 'single' as ViewMode,
   /** 1画面のときの表示方式（既定はスプライトスタック） */
   singleStyle: 'gstack' as RenderStyle,
@@ -611,6 +613,7 @@ function startBattle() {
   game.overloadLimitMB = 80;
   game.overloadGrace = 0;
   game.battleOver = false;
+  if (game.userPaused) setPaused(false);
   game.pausedForModal = false;
 
   game.level = 1;
@@ -1494,6 +1497,13 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'Digit3' || e.code === 'Numpad3') { selectUpgrade(2); return; }
   }
   if (isTypingTarget(e.target) && e.code !== 'Space') return;
+  if ((e.code === 'KeyP' || e.code === 'Escape' || (!e.code && (e.keyCode === 80 || e.keyCode === 27))) && !e.repeat) {
+    if (game.userPaused) setPaused(false);
+    else if (e.code !== 'Escape' || game.mode === 'battle') setPaused(true);
+    e.preventDefault();
+    return;
+  }
+  if (game.userPaused) return;
   const k = keyName(e);
   if (!k) return;
   const now = performance.now();
@@ -1525,6 +1535,21 @@ window.addEventListener('keyup', (e) => {
   if (k === lastPressedKey) lastPressedKey = null;
 });
 
+/** ポーズの切り替え。スキル選択・結果画面・録画中は切り替えない */
+function setPaused(on: boolean) {
+  if (on === game.userPaused) return;
+  if (on && (game.pausedForModal || game.battleOver || game.recording || game.mode === 'diorama')) return;
+  game.userPaused = on;
+  game.pausedForModal = on;
+  $('pause-modal').hidden = !on;
+  $('act-pause').textContent = '';
+  $('act-pause').append(on ? '▶ 再開' : '⏸ ポーズ');
+  const kb = document.createElement('kbd');
+  kb.textContent = 'P';
+  $('act-pause').append(kb);
+  if (on) releaseAllInput();
+}
+
 /** フォーカスが外れると keyup が届かないので、押下中の入力を全部離したことにする */
 function releaseAllInput() {
   keys.clear();
@@ -1533,7 +1558,14 @@ function releaseAllInput() {
   mouse.inside = false;
 }
 window.addEventListener('blur', releaseAllInput);
-document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAllInput(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return;
+  releaseAllInput();
+  // タブを離れたらバトルは自動でポーズ
+  if (game.mode === 'battle') setPaused(true);
+});
+$('act-pause').onclick = () => setPaused(!game.userPaused);
+$('btn-resume').onclick = () => setPaused(false);
 
 let stickVec: [number, number] = [0, 0];
 {
@@ -1949,6 +1981,7 @@ function handleDioramaClick(clientX: number, clientY: number) {
 
 // ---------------- モード切替・実験バー・UIボタン ----------------
 function setPlayMode(mode: PlayMode) {
+  if (game.userPaused) setPaused(false);
   game.mode = mode;
   game.pausedForModal = false;
   clearFieldState();
