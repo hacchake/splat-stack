@@ -566,15 +566,15 @@ const game = {
   customPending: null as null | { name: string; data: SplatData; R: M3; assetId: string },
 };
 
-function addPopup(x: number, y: number, z: number, text: string, color = '#5ce1ff', scale = 1.0) {
+function addPopup(x: number, y: number, z: number, text: string, color = '#5ce1ff', scale = 1.0, life = 0.95) {
   popups.push({
     x, y, z,
-    vy: 1.55 + Math.random() * 0.4,
+    vy: (1.55 + Math.random() * 0.4) * (0.95 / life) ** 0.5,
     text,
     color,
     scale,
-    life: 0.95,
-    maxLife: 0.95,
+    life,
+    maxLife: life,
   });
 }
 
@@ -1532,7 +1532,7 @@ function damageEnemy(
   // ダメージ数（大きい一撃はオレンジで大きく）
   if (game.mode === 'battle' && dmg >= 1 && popups.length < 90) {
     const big = isHeavy || dmg >= 60;
-    addPopup(e.x + (Math.random() - 0.5) * 0.6, e.asset.worldHeight * e.scale + 0.3, e.z, String(Math.round(dmg)), big ? '#ffb547' : '#ffffff', big ? 1.15 : 0.88);
+    addPopup(e.x + (Math.random() - 0.5) * 0.6, e.asset.worldHeight * e.scale + 0.3, e.z, String(Math.round(dmg)), big ? '#ffb547' : '#ffffff', big ? 1.15 : 0.88, 1.7);
   }
   e.hitFlash = 1.0;
   e.wobbleAmp = Math.max(e.wobbleAmp, isHeavy ? 0.42 : 0.24);
@@ -1561,16 +1561,32 @@ function damageEnemy(
   }
 }
 
+/** 撃破演出の種類（ガウシアン・スタックの層を1枚ずつ動かす） */
+const DEATH_MODES = 6;
+/** 倒した敵の「抜け殻」を残し、層ごとに崩れる演出を再生する（当たり判定なし） */
+function spawnDeathFx(e: WorldInstance) {
+  const mode = e.isBoss ? 0 : Math.floor(Math.random() * DEATH_MODES);
+  const c = makeInstance(e.kind, e.x, e.z, e.heading, 1, e.scale);
+  c.asset = e.asset;
+  c.y = e.y;
+  c.morph = c.morphTarget = e.morph;
+  c.targetStyle = 'gstack';
+  c.leanX = e.leanX; c.leanZ = e.leanZ;
+  c.hitFlash = 0.6;
+  c.death = { mode, t: 0, seed: Math.random() * 100 };
+  (c as any).deathDur = e.isBoss ? 1.8 : 0.75 + Math.random() * 0.25;
+}
+
 function killEnemy(e: WorldInstance) {
   const idx = instances.indexOf(e);
   if (idx >= 0) instances.splice(idx, 1);
+  if (idx >= 0 && game.mode === 'battle') spawnDeathFx(e);
 
   const style = e.targetStyle ?? game.targetStyle;
   const densityMul = e.isBoss ? 2.5 : 1.0;
   const afterBytes = style === 'gstack' ? e.asset.gstackGpuBytes * (e.isBoss ? 1.8 : 1.0) : e.asset.pixelGpuBytes;
   const savedBytes = Math.max(0, e.asset.splatGpuBytes * densityMul - afterBytes);
   game.totalSavedBytes += savedBytes;
-  const savedMB = savedBytes / 1048576;
   if (game.mode === 'battle') {
     game.rep.raw += e.asset.splatGpuBytes * densityMul;
     game.rep.gs += e.asset.gstackGpuBytes * (e.isBoss ? 1.8 : 1.0);
@@ -1639,12 +1655,7 @@ function killEnemy(e: WorldInstance) {
   spawnParticles(e.x, e.asset.worldHeight * e.scale * 0.5, e.z, e.isBoss ? 38 : 15, [0.36, 0.95, 1.0], e.isBoss ? 4.4 : 2.9);
   spawnParticles(e.x, e.asset.worldHeight * e.scale * 0.5, e.z, e.isBoss ? 22 : 8, [1.0, 0.84, 0.25], 3.1);
 
-  addPopup(
-    e.x, e.asset.worldHeight * e.scale * 0.85, e.z,
-    e.isBoss ? `BOSS撃破! -${savedMB.toFixed(1)}MB!` : `-${savedMB.toFixed(2)}MB 軽量化!`,
-    e.isBoss ? '#ffdf5d' : '#4ade80',
-    e.isBoss ? 1.4 : 1.02,
-  );
+  if (e.isBoss) addPopup(e.x, e.asset.worldHeight * e.scale * 0.85, e.z, 'BOSS撃破!', '#ffdf5d', 1.4, 1.6);
   if (game.combo >= 3 && game.combo % 2 === 1) {
     addPopup(e.x, e.asset.worldHeight * e.scale + 0.55, e.z, `${game.combo} COMBO!`, '#ffb547', 1.15);
   }
@@ -4096,7 +4107,7 @@ function stepWorld(dt: number) {
 
     for (let i = instances.length - 1; i >= 0; i--) {
       const o = instances[i];
-      if (o === p || (o as any).isSatellite) continue;
+      if (o === p || (o as any).isSatellite || o.death) continue;
 
       const dx = p.x - o.x, dz = p.z - o.z;
       const dist = Math.hypot(dx, dz);
@@ -4205,6 +4216,13 @@ function stepWorld(dt: number) {
   const emitSmoke = game.smokeTimer > 0.42;
   if (emitSmoke) game.smokeTimer = 0;
 
+  // 撃破演出の抜け殻：時間で進め、終わったら消す
+  for (let i = instances.length - 1; i >= 0; i--) {
+    const d = instances[i].death;
+    if (!d) continue;
+    d.t += dt / ((instances[i] as any).deathDur ?? 0.8);
+    if (d.t >= 1) instances.splice(i, 1);
+  }
   for (const inst of instances) {
     if ((inst as any).item) {
       inst.heading += dt * 2.2;
@@ -4276,7 +4294,7 @@ function stepWorld(dt: number) {
     }
     for (let j = instances.length - 1; j >= 0; j--) {
       const inst = instances[j];
-      if (!inst || inst.isPlayer || inst.isStar || (inst as any).isSatellite || (inst as any).item || (inst as any).isTreasure || w.hitIds.has(inst.id)) continue;
+      if (!inst || inst.isPlayer || inst.isStar || inst.death || (inst as any).isSatellite || (inst as any).item || (inst as any).isTreasure || w.hitIds.has(inst.id)) continue;
       const dx = inst.x - w.x, dz = inst.z - w.z;
       const d = Math.hypot(dx, dz);
       if (d <= w.radius) {

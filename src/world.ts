@@ -103,6 +103,11 @@ export interface WorldInstance {
     | 'tank' | 'summoner' | 'sniper' | 'orbiter' | 'mineLayer' | 'leaper' | 'wisp'
     | 'ninja' | 'turtle' | 'bee' | 'knight' | 'puffer' | 'voidOrb' | 'cloud' | 'roller';
   aiTimer?: number;
+  /**
+   * 撃破演出：ガウシアン・スタックの「層」を1枚ずつ動かして崩す（0〜1 で進む）。
+   * 層ごとに位置・向き・大きさを変えるだけで済むのは、層に分かれているガウシアン・スタックならでは
+   */
+  death?: { mode: number; t: number; seed: number };
 }
 
 export interface ScanWave {
@@ -294,13 +299,14 @@ void main() {
 const GSTACK_FS = `#version 300 es
 precision highp float;
 uniform float u_hitFlash;
+uniform float u_alpha;
 in vec4 v_color;
 in vec2 v_pos;
 out vec4 o;
 void main() {
   float r2 = dot(v_pos, v_pos);
   if (r2 > 9.0) discard;
-  float al = min(0.99, exp(-0.5 * r2) * v_color.a);
+  float al = min(0.99, exp(-0.5 * r2) * v_color.a) * u_alpha;
   if (al < 1.0 / 255.0) discard;
   vec3 rgb = mix(v_color.rgb, vec3(1.0), u_hitFlash);
   o = vec4(rgb * al, al);
@@ -383,7 +389,7 @@ export class WorldRenderer {
 
     this.gsProg = compileProg(gl, GSTACK_VS, GSTACK_FS);
     for (const k of ['u_tex', 'u_base', 'u_regionW', 'u_scaleWorld', 'u_viewport', 'u_baseCenter', 'u_worldPpu',
-      'u_layerWorld', 'u_slices', 'u_yaw', 'u_pitch', 'u_thick', 'u_shade', 'u_leanScreen', 'u_wobbleAmp', 'u_wobblePhase', 'u_hitFlash']) {
+      'u_layerWorld', 'u_slices', 'u_yaw', 'u_pitch', 'u_thick', 'u_shade', 'u_leanScreen', 'u_wobbleAmp', 'u_wobblePhase', 'u_hitFlash', 'u_alpha']) {
       this.gu[k] = gl.getUniformLocation(this.gsProg, k);
     }
 
@@ -979,7 +985,9 @@ export class WorldRenderer {
     const gapPx = layerWorld * Math.cos(cam.pitch) * cam.ppu;
     const sub = explodeMul > 1.15 ? 1 : Math.max(1, Math.min(8, Math.ceil(gapPx)));
     const localYaw = cam.yaw + inst.heading;
-    const isGStackMode = inst.targetStyle === 'gstack';
+    const death = inst.death;
+    // 撃破演出中は層ごとに動かすので、必ずガウシアン・スタックで描く
+    const isGStackMode = inst.targetStyle === 'gstack' || !!death;
 
     // 1) スプライトスタック（画像スライス）になった層（targetStyle === 'stack' のときのみ 0 .. k-1）
     if (!isGStackMode && k > 0) {
@@ -1060,7 +1068,10 @@ export class WorldRenderer {
       gl.vertexAttribDivisor(1, 1);
 
       const dirBase = dir * gs.count;
-      for (let g = 0; g < gs.groupLayer.length; g++) {
+      gl.uniform1f(this.gu.u_alpha, 1);
+      if (death) {
+        drawnGaussians += this.drawDeathLayers(inst, death, gs, cam, bx, by, layerWorld, localYaw, scaleWorld, hitFlash, N);
+      } else for (let g = 0; g < gs.groupLayer.length; g++) {
         if (gs.groupLayer[g] < gsStartLayer) continue;
         const start = gs.groups[g], cnt = gs.groups[g + 1] - start;
         if (cnt <= 0) continue;
@@ -1092,6 +1103,78 @@ export class WorldRenderer {
       this.drawPolys(W, H, lineVerts, gl.LINES);
     }
     return { drawnGaussians, drawnQuads };
+  }
+
+  /**
+   * 撃破演出：層（輪切り）ごとに位置・向き・大きさ・透明度を変えて描く。
+   * 0 層ばらし（各層が四方へ飛び散る） / 1 輪切りスライド（トランプを広げるようにずれる） /
+   * 2 ねじれ昇天（層ごとにねじれながら上へ） / 3 ぺしゃんこ（層が潰れて広がる） /
+   * 4 上から消去（上の層から1枚ずつ光って消える） / 5 アコーディオン（層の間が伸びて弾ける）
+   */
+  private drawDeathLayers(
+    inst: WorldInstance, death: { mode: number; t: number; seed: number }, gs: WorldAsset['gs'], cam: WorldCamera,
+    bx: number, by: number, layerWorld: number, localYaw: number, scaleWorld: number, hitFlash: number, N: number,
+  ): number {
+    const gl = this.gl;
+    const t = Math.max(0, Math.min(1, death.t));
+    const ease = 1 - (1 - t) * (1 - t);
+    const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), sp = Math.sin(cam.pitch), cp = Math.cos(cam.pitch);
+    const rnd = (k: number) => { const v = Math.sin(k * 12.9898 + death.seed * 78.233) * 43758.5453; return v - Math.floor(v); };
+    // 層の高さ方向の伸び縮み（モード3・5）
+    const lw = death.mode === 3 ? layerWorld * (1 - ease) * (1 - ease) + 1e-4 : death.mode === 5 ? layerWorld * (1 + ease * 3.5) : layerWorld;
+    gl.uniform1f(this.gu.u_layerWorld, lw);
+    let drawn = 0;
+    for (let g = 0; g < gs.groupLayer.length; g++) {
+      const L = gs.groupLayer[g];
+      const start = gs.groups[g], cnt = gs.groups[g + 1] - start;
+      if (cnt <= 0) continue;
+      const f = N > 1 ? L / (N - 1) : 0;
+      let ox = 0, oz = 0, up = 0, yaw = localYaw, sc = 1, alpha = 1 - Math.max(0, (t - 0.55) / 0.45), flash = hitFlash;
+      switch (death.mode) {
+        case 0: { // 層ばらし
+          const a = rnd(L) * Math.PI * 2, d = ease * (1.2 + rnd(L + 50) * 1.6) * (0.4 + f);
+          ox = Math.cos(a) * d; oz = Math.sin(a) * d; up = ease * (0.6 + rnd(L + 90) * 1.2) * (1 - t * 0.6);
+          yaw += (rnd(L + 7) - 0.5) * 4 * ease;
+          break;
+        }
+        case 1: { // 輪切りスライド
+          const a = inst.heading + Math.PI / 2, d = (f - 0.3) * ease * 2.6;
+          ox = Math.cos(a) * d; oz = Math.sin(a) * d;
+          break;
+        }
+        case 2: // ねじれ昇天
+          yaw += f * ease * 7; up = ease * (0.4 + f * 1.4); sc = 1 - ease * 0.55;
+          break;
+        case 3: // ぺしゃんこ
+          sc = 1 + ease * (0.5 + f * 0.6);
+          alpha = 1 - Math.max(0, (t - 0.65) / 0.35);
+          break;
+        case 4: { // 上から消去：上の層から順に光って消える
+          const cut = 1 - t * 1.15;
+          if (f > cut + 0.06) continue;
+          if (f > cut - 0.06) flash = 1;
+          alpha = 1;
+          break;
+        }
+        case 5: // アコーディオン
+          ox = Math.sin(f * 9 + t * 8) * ease * 0.25; sc = 1 - ease * 0.3;
+          break;
+      }
+      if (alpha <= 0.01 || sc <= 0.02) continue;
+      const gx = ox * cy - oz * sy, gz = ox * sy + oz * cy;
+      gl.uniform2f(this.gu.u_baseCenter, bx + gx * cam.ppu, by + (gz * sp - up * cp) * cam.ppu);
+      gl.uniform1f(this.gu.u_yaw, yaw);
+      gl.uniform1f(this.gu.u_scaleWorld, scaleWorld * sc);
+      gl.uniform1f(this.gu.u_alpha, alpha);
+      gl.uniform1f(this.gu.u_hitFlash, flash);
+      const dBase = GaussianStackRenderer.dirFor(yaw) * gs.count;
+      gl.uniform1ui(this.gu.u_base, start);
+      gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_SHORT, 0, (dBase + start) * 2);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, cnt);
+      drawn += cnt;
+    }
+    gl.uniform1f(this.gu.u_alpha, 1);
+    return drawn;
   }
 
   private drawParticles(W: number, H: number, cam: WorldCamera, particles: WorldParticle[]) {
