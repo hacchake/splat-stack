@@ -3,6 +3,7 @@ import { computeStats, packSplats, type SplatData } from './splat';
 import { SliceBaker, type BakeRaw, type BakeRegion } from './baker';
 import { buildGaussianStack, GaussianStackRenderer, type GaussianStack } from './gstack';
 import { finish, type Finished, type PaletteMode } from './postprocess';
+import { GpuTimer } from './gputimer';
 import { Builder, OFFSET, TILT, quatAxisAngle, quatMul, quatRotate, rng, type Q } from './dummy';
 import { makeCube, makeTree } from './dummy';
 import { makeCar, makeHouse, makeMushroom, makeChest, makeCactus } from './dummy2';
@@ -23,6 +24,31 @@ export interface WorldAsset {
   worldHeight: number;
   /** 当たり判定の半径 */
   radius: number;
+  /** 元の3DGSとしてのガウシアン個数 */
+  splatCount: number;
+  /** 元の3DGSとして描画する場合に必要なGPUバイト数（1個52B相当：テクスチャ48B＋ソート順4B） */
+  splatGpuBytes: number;
+  /** ガウシアン・スタックのGPUバイト数 */
+  gstackGpuBytes: number;
+  /** ドット絵スプライトスタックのGPUバイト数（res×res×slices×4） */
+  pixelGpuBytes: number;
+}
+
+export interface WorldRenderStats {
+  gpuMs: number | null;
+  gpuSupported: boolean;
+  /** 現在の状態での実効VRAM使用量（各オブジェクトの3DGS部分＋ドット絵部分の合計） */
+  activeVramBytes: number;
+  /** もし全オブジェクトが元の3DGSのままだった場合のVRAM量 */
+  all3dgsVramBytes: number;
+  /** もし全オブジェクトがドット絵スタックだった場合のVRAM量 */
+  allPixelVramBytes: number;
+  /** アセット共有込みで実際にGPUへ確保しているテクスチャ＋バッファ総量 */
+  allocatedGpuBytes: number;
+  activeGaussians: number;
+  activeQuads: number;
+  count3dgs: number;
+  countPixel: number;
 }
 
 export interface WorldInstance {
@@ -37,6 +63,10 @@ export interface WorldInstance {
   /** 0 = 実物3DGS（ガウシアン）, 1 = ドット絵スタック, 0〜1 = 変身中 */
   morph: number;
   morphTarget: number;
+  /** 被弾・体当たり時の白フラッシュ 0〜1 */
+  hitFlash?: number;
+  /** 敵リング色（指定があれば足元にサークルを描く） */
+  ringColor?: [number, number, number, number] | null;
   /** 上の層ほど慣性・衝撃で横ズレする量（ワールドX, Z） */
   leanX: number;
   leanZ: number;
@@ -50,7 +80,14 @@ export interface WorldInstance {
   velSquash: number;
   isPlayer?: boolean;
   isStar?: boolean;
-  convertedInRally?: boolean;
+  isEnemy?: boolean;
+  isBoss?: boolean;
+  hp?: number;
+  maxHp?: number;
+  vx?: number;
+  vz?: number;
+  aiType?: 'chaser' | 'charger' | 'hopper' | 'boss';
+  aiTimer?: number;
 }
 
 export interface ScanWave {
@@ -148,6 +185,7 @@ uniform int u_shadow;
 uniform float u_shade;
 uniform float u_flashLayer;
 uniform float u_flash;
+uniform float u_hitFlash;
 uniform vec4 u_outline;
 in vec2 v_uv;
 flat in float v_layer;
@@ -160,7 +198,8 @@ void main() {
   if (t.a < 0.004) discard;
   float b = mix(1.0 - u_shade, 1.0, v_u);
   vec3 c = t.rgb * b;
-  if (abs(v_layer - u_flashLayer) < 0.5) c = mix(c, vec3(t.a), u_flash);
+  float fl = max(u_hitFlash, abs(v_layer - u_flashLayer) < 0.5 ? u_flash : 0.0);
+  c = mix(c, vec3(t.a), fl);
   o = vec4(c, t.a);
 }`;
 
@@ -239,6 +278,7 @@ void main() {
 
 const GSTACK_FS = `#version 300 es
 precision highp float;
+uniform float u_hitFlash;
 in vec4 v_color;
 in vec2 v_pos;
 out vec4 o;
@@ -247,7 +287,8 @@ void main() {
   if (r2 > 9.0) discard;
   float al = min(0.99, exp(-0.5 * r2) * v_color.a);
   if (al < 1.0 / 255.0) discard;
-  o = vec4(v_color.rgb * al, al);
+  vec3 rgb = mix(v_color.rgb, vec3(1.0), u_hitFlash);
+  o = vec4(rgb * al, al);
 }`;
 
 // ---------------- 汎用2Dポリゴン・リング・パーティクル描画シェーダー ----------------
@@ -296,6 +337,7 @@ function compileProg(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLP
 
 export class WorldRenderer {
   readonly gl: WebGL2RenderingContext;
+  private gpuTimer: GpuTimer;
   private stackProg: WebGLProgram;
   private gsProg: WebGLProgram;
   private polyProg: WebGLProgram;
@@ -315,17 +357,18 @@ export class WorldRenderer {
     const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, stencil: true, premultipliedAlpha: true });
     if (!gl) throw new Error('WebGL2に対応していません。ChromeまたはEdgeの最新版で開いてください。');
     this.gl = gl;
+    this.gpuTimer = new GpuTimer(gl);
 
     this.stackProg = compileProg(gl, STACK_VS, STACK_FS);
     for (const k of ['u_viewport', 'u_baseCenter', 'u_res', 'u_sub', 'u_layerWorld', 'u_slices', 'u_unitPx',
       'u_worldPpu', 'u_yaw', 'u_pitch', 'u_leanScreen', 'u_wobbleAmp', 'u_wobblePhase', 'u_offset', 'u_shadow',
-      'u_lightScreen', 'u_tex', 'u_shade', 'u_flashLayer', 'u_flash', 'u_outline']) {
+      'u_lightScreen', 'u_tex', 'u_shade', 'u_flashLayer', 'u_flash', 'u_hitFlash', 'u_outline']) {
       this.su[k] = gl.getUniformLocation(this.stackProg, k);
     }
 
     this.gsProg = compileProg(gl, GSTACK_VS, GSTACK_FS);
     for (const k of ['u_tex', 'u_base', 'u_regionW', 'u_scaleWorld', 'u_viewport', 'u_baseCenter', 'u_worldPpu',
-      'u_layerWorld', 'u_slices', 'u_yaw', 'u_pitch', 'u_thick', 'u_shade', 'u_leanScreen', 'u_wobbleAmp', 'u_wobblePhase']) {
+      'u_layerWorld', 'u_slices', 'u_yaw', 'u_pitch', 'u_thick', 'u_shade', 'u_leanScreen', 'u_wobbleAmp', 'u_wobblePhase', 'u_hitFlash']) {
       this.gu[k] = gl.getUniformLocation(this.gsProg, k);
     }
 
@@ -459,9 +502,16 @@ export class WorldRenderer {
 
     const worldWidth = opts.targetWidth;
     const worldHeight = worldWidth * (spanY / spanXZ);
+    const splatGpuBytes = vis * 52; // 3DGS標準描画（テクスチャ3テクセル48B＋ソート順4B）
+    const gstackGpuBytes = gs.tex.byteLength + gs.orders.byteLength;
+    const pixelGpuBytes = opts.resolution * opts.resolution * opts.slices * 4;
     return {
-      id, label, raw, finished, tex, gs, gsTex, gsOrderBuf,
+      id, label, raw, finished, tex, gs, gsOrderBuf, gsTex,
       worldWidth, worldHeight, radius: worldWidth * 0.42,
+      splatCount: vis,
+      splatGpuBytes,
+      gstackGpuBytes,
+      pixelGpuBytes,
     };
   }
 
@@ -482,7 +532,6 @@ export class WorldRenderer {
     const gl = this.gl;
     const res = f.resolution, slices = f.slices.length;
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
-    // 再生成してサイズ変更にも安全に対応
     const buf = new Uint8Array(res * res * slices * 4);
     f.slices.forEach((img, k) => {
       const s = img.data;
@@ -502,7 +551,7 @@ export class WorldRenderer {
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   }
 
-  /** 箱庭全体の1フレーム描画 */
+  /** 箱庭全体の1フレーム描画（デモ用のメモリ・GPU計測結果も返す） */
   render(params: {
     width: number;
     height: number;
@@ -514,9 +563,11 @@ export class WorldRenderer {
     outline: boolean;
     themeBg: [number, number, number];
     islandPalette: { grass1: [number, number, number]; grass2: [number, number, number]; road: [number, number, number]; cliff: [number, number, number] };
-  }) {
+  }): WorldRenderStats {
     const gl = this.gl;
     const { width: W, height: H, cam } = params;
+
+    this.gpuTimer.begin('world');
     gl.viewport(0, 0, W, H);
     gl.disable(gl.SCISSOR_TEST);
     gl.disable(gl.DEPTH_TEST);
@@ -526,16 +577,19 @@ export class WorldRenderer {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
-    // 1) 立体ジオラマ台座（地層の厚み＋芝生＋周回コース）
+    // 1) 立体ジオラマ台座
     this.drawDioramaIsland(W, H, cam, params.islandPalette);
+
+    // 1.5) 敵・ボスの足元サークルリング
+    this.drawFootRings(W, H, cam, params.instances);
 
     // 2) 次元スキャン波リング（地面上）
     if (params.waves.length > 0) this.drawWaves(W, H, cam, params.waves);
 
-    // 3) 全オブジェクトの地面ドロップシャドウ（ステンシルで二重暗化を防止）
+    // 3) 全オブジェクトの地面ドロップシャドウ
     this.drawAllShadows(W, H, cam, params.instances, params.explodeMul);
 
-    // 4) オブジェクトを奥→手前にソートして描画
+    // 4) オブジェクトを奥→手前にソートして描画＆統計集計
     const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
     const sorted = params.instances.slice().sort((a, b) => {
       const da = (a.x - cam.x) * sy + (a.z - cam.z) * cy + a.y * 0.25;
@@ -543,12 +597,83 @@ export class WorldRenderer {
       return da - db;
     });
 
+    let activeVramBytes = 0;
+    let all3dgsVramBytes = 0;
+    let allPixelVramBytes = 0;
+    let activeGaussians = 0;
+    let activeQuads = 0;
+    let count3dgs = 0;
+    let countPixel = 0;
+    const seenAssets = new Set<WorldAsset>();
+
     for (const inst of sorted) {
-      this.drawInstance(W, H, cam, inst, params.explodeMul, params.outline);
+      const res = this.drawInstance(W, H, cam, inst, params.explodeMul, params.outline);
+      activeGaussians += res.drawnGaussians;
+      activeQuads += res.drawnQuads;
+
+      const a = inst.asset;
+      seenAssets.add(a);
+      // ボスなどの巨大スケール時は高密度スキャン相当としてスケール倍率を加味
+      const densityMul = inst.isBoss ? 2.5 : 1.0;
+      const b3d = a.splatGpuBytes * densityMul;
+      const bPx = a.pixelGpuBytes;
+      all3dgsVramBytes += b3d;
+      allPixelVramBytes += bPx;
+      const m = Math.max(0, Math.min(1, inst.morph));
+      activeVramBytes += b3d * (1 - m) + bPx * m;
+      if (m >= 0.99) countPixel++;
+      else count3dgs++;
     }
 
     // 5) ドット煙・キラキラ粒子
     if (params.particles.length > 0) this.drawParticles(W, H, cam, params.particles);
+
+    this.gpuTimer.end();
+    this.gpuTimer.poll();
+
+    let allocatedGpuBytes = 0;
+    for (const a of seenAssets) allocatedGpuBytes += a.gstackGpuBytes + a.pixelGpuBytes;
+
+    return {
+      gpuMs: this.gpuTimer.get('world'),
+      gpuSupported: this.gpuTimer.supported,
+      activeVramBytes,
+      all3dgsVramBytes,
+      allPixelVramBytes,
+      allocatedGpuBytes,
+      activeGaussians,
+      activeQuads,
+      count3dgs,
+      countPixel,
+    };
+  }
+
+  private drawFootRings(W: number, H: number, cam: WorldCamera, instances: WorldInstance[]) {
+    const SEG = 28;
+    const verts: number[] = [];
+    for (const inst of instances) {
+      if (!inst.ringColor) continue;
+      const [cr, cg, cb, ca] = inst.ringColor;
+      const rad = inst.asset.radius * inst.scale * 1.18;
+      const rIn = rad * 0.82;
+      for (let i = 0; i < SEG; i++) {
+        const a0 = (i / SEG) * Math.PI * 2;
+        const a1 = ((i + 1) / SEG) * Math.PI * 2;
+        const [ix0, iy0] = this.project(inst.x + Math.cos(a0) * rIn, 0.015, inst.z + Math.sin(a0) * rIn, cam, W, H);
+        const [ox0, oy0] = this.project(inst.x + Math.cos(a0) * rad, 0.015, inst.z + Math.sin(a0) * rad, cam, W, H);
+        const [ix1, iy1] = this.project(inst.x + Math.cos(a1) * rIn, 0.015, inst.z + Math.sin(a1) * rIn, cam, W, H);
+        const [ox1, oy1] = this.project(inst.x + Math.cos(a1) * rad, 0.015, inst.z + Math.sin(a1) * rad, cam, W, H);
+        verts.push(
+          ix0, iy0, cr, cg, cb, ca * 0.25,
+          ox0, oy0, cr, cg, cb, ca,
+          ox1, oy1, cr, cg, cb, ca,
+          ix0, iy0, cr, cg, cb, ca * 0.25,
+          ox1, oy1, cr, cg, cb, ca,
+          ix1, iy1, cr, cg, cb, ca * 0.25,
+        );
+      }
+    }
+    if (verts.length) this.drawPolys(W, H, verts, this.gl.TRIANGLES);
   }
 
   private drawPolys(W: number, H: number, verts: number[], mode: number) {
@@ -694,12 +819,17 @@ export class WorldRenderer {
     gl.bindVertexArray(null);
   }
 
-  private drawInstance(W: number, H: number, cam: WorldCamera, inst: WorldInstance, explodeMul: number, outlineOn: boolean) {
+  private drawInstance(
+    W: number, H: number, cam: WorldCamera, inst: WorldInstance, explodeMul: number, outlineOn: boolean,
+  ): { drawnGaussians: number; drawnQuads: number } {
     const gl = this.gl;
     const a = inst.asset;
     const N = a.finished.slices.length;
     const kf = Math.max(0, Math.min(1, inst.morph)) * N;
     const k = Math.floor(kf);
+    const hitFlash = Math.max(0, Math.min(1, inst.hitFlash ?? 0));
+    let drawnGaussians = 0;
+    let drawnQuads = 0;
 
     const [bx, by] = this.project(inst.x, inst.y, inst.z, cam, W, H);
     const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
@@ -738,9 +868,11 @@ export class WorldRenderer {
       gl.uniform1f(this.su.u_shade, 0.32);
       gl.uniform1f(this.su.u_flashLayer, k - 1);
       gl.uniform1f(this.su.u_flash, k < N ? 0.85 * (1 - (kf - k)) : 0);
+      gl.uniform1f(this.su.u_hitFlash, hitFlash);
       gl.bindVertexArray(this.emptyVao);
 
       const instCount = k * sub;
+      drawnQuads = instCount;
       if (outlineOn) {
         const d = Math.max(1, Math.round(Math.min(3, unitPx)));
         gl.blendFunc(gl.ONE, gl.ZERO);
@@ -782,6 +914,7 @@ export class WorldRenderer {
       gl.uniform2f(this.gu.u_leanScreen, leanSx, leanSy);
       gl.uniform1f(this.gu.u_wobbleAmp, wobblePx);
       gl.uniform1f(this.gu.u_wobblePhase, inst.wobblePhase);
+      gl.uniform1f(this.gu.u_hitFlash, hitFlash);
 
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.bindVertexArray(this.gsVao);
@@ -797,6 +930,7 @@ export class WorldRenderer {
         gl.uniform1ui(this.gu.u_base, start);
         gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_SHORT, 0, (dirBase + start) * 2);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, cnt);
+        drawnGaussians += cnt;
       }
       gl.bindVertexArray(null);
     }
@@ -820,6 +954,7 @@ export class WorldRenderer {
       }
       this.drawPolys(W, H, lineVerts, gl.LINES);
     }
+    return { drawnGaussians, drawnQuads };
   }
 
   private drawParticles(W: number, H: number, cam: WorldCamera, particles: WorldParticle[]) {
