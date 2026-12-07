@@ -591,8 +591,9 @@ function rollItemDrop(x: number, z: number, mul: number) {
     else if (it === 'magnet') magnets++;
   }
   const luck = 1 + 0.25 * lv('luck');
-  const lowHp = game.hp <= Math.ceil(game.maxHp / 2) ? 2.2 : 1;
-  if (heals < 2 && Math.random() < 0.012 * mul * luck * lowHp) dropItem('heal', x, z);
+  const lowHp = game.hp <= Math.ceil(game.maxHp / 2) ? 1.6 : 1;
+  // ハートは控えめに（以前の約1/3）。フィールドに同時に1個まで
+  if (heals < 1 && Math.random() < 0.004 * mul * luck * lowHp) dropItem('heal', x, z);
   else if (magnets < 2 && Math.random() < 0.006 * mul * luck) dropItem('magnet', x, z);
 }
 
