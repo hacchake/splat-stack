@@ -3,32 +3,33 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Splat Stack World — 実物3DGS ⇄ 2.5Dドット箱庭ドライブ＆ジオラマ</title>
-  <meta name="description" content="3D Gaussian Splatting（実物スキャン）の世界を走り回り、スキャン波でドット絵のスプライトスタックへリアルタイム変身させる2.5D箱庭ゲーム＆ジオラマメーカー。" />
-  <meta property="og:title" content="Splat Stack World — 3DGS ⇄ 2.5Dドット箱庭ゲーム" />
-  <meta property="og:description" content="スキャン波を撃つとリアルな3DGSが下からドット絵に変身！自分の.ply/.spzデータもそのまま自機や建物にして遊べる2.5D箱庭デモ。" />
+  <title>Splat Stack World — VRAM防衛バトル＆2.5Dドット箱庭デモ</title>
+  <meta name="description" content="押し寄せる野生の3DGSモンスターをドリフト体当たりとスキャン波で『ドット絵に軽量化』してGPUメモリを守る2.5Dアクション＆性能比較デモ。" />
+  <meta property="og:title" content="Splat Stack World — VRAM防衛バトル＆2.5D箱庭デモ" />
+  <meta property="og:description" content="重たい3DGS群をスキャン波と体当たりでドット絵スプライトスタックへ軽量化！メモリ削減率とGPU負荷がリアルタイムに見える2.5Dゲーム。" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://hacchake.github.io/splat-stack/game.html" />
   <meta name="twitter:card" content="summary" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Cpolygon points='32,48 54,37 32,26 10,37' fill='%236fd3ff' opacity='0.55'/%3E%3Cpolygon points='32,40 54,29 32,18 10,29' fill='%236fd3ff' opacity='0.85'/%3E%3Cpolygon points='32,32 54,21 32,10 10,21' fill='%23ffb547'/%3E%3C/svg%3E" />
-  <script type="module" crossorigin src="./assets/game-D27zCzev.js"></script>
-  <link rel="modulepreload" crossorigin href="./assets/preload-helper-CjVE3PqE.js">
-  <link rel="stylesheet" crossorigin href="./assets/game-DzsLJA_f.css">
+  <script type="module" crossorigin src="./assets/game-BKzSPQti.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/preload-helper-JJQBqcFO.js">
+  <link rel="stylesheet" crossorigin href="./assets/game-DoagYcyv.css">
 </head>
 <body>
   <div id="game-app">
     <canvas id="world-gl"></canvas>
+    <canvas id="fx-overlay"></canvas>
 
-    <!-- 上部バー：モード切替・テーマ切替・Splat Stack本体へのリンク -->
+    <!-- 上部バー：モード切替・テーマ切替・録画・本体リンク -->
     <header id="top-bar">
       <div class="brand">
-        <span class="badge">2.5D DEMO</span>
+        <span class="badge">2.5D GAME &amp; BENCH</span>
         <strong>Splat Stack World</strong>
       </div>
 
       <div class="seg" id="play-modes">
-        <button data-mode="drive" class="on">🚗 ドライブ</button>
-        <button data-mode="rally">🏁 30秒ラリー</button>
+        <button data-mode="battle" class="on">⚔️ VRAM防衛バトル</button>
+        <button data-mode="sandbox">📊 性能比較・実験</button>
         <button data-mode="diorama">🏡 ジオラマ編集</button>
       </div>
 
@@ -41,39 +42,76 @@
           <option value="sweetie16">🍬 Sweetie 16</option>
           <option value="endesga32">🌅 ENDESGA 32</option>
         </select>
-        <button id="btn-rec" class="rec-btn" title="箱庭が1回転しながら変身する完全ループMP4動画を書き出します">🎥 ループ録画</button>
+        <button id="btn-rec" class="rec-btn" title="1回転しながら変身する完全ループMP4動画を書き出します">🎥 ループ録画</button>
         <a href="./index.html" class="tool-link" title="スキャンデータの詳細な変換・編集・書き出しツールを開く">🔧 Splat Stack 本体へ</a>
       </div>
     </header>
 
-    <!-- スコア・状態HUD -->
-    <div id="status-pill">
-      <span id="stat-pixel">ドット化率 0%</span>
-      <span class="sep">｜</span>
-      <span id="stat-extra">体当たりで層が揺れる！スペースで次元スキャン波</span>
-    </div>
+    <!-- 左上：デモ用リアルタイム・メモリ＆GPU負荷モニター -->
+    <section id="perf-panel">
+      <div class="perf-head">
+        <span>📊 リアルタイム性能・メモリ計測</span>
+        <button id="perf-toggle" type="button" title="折りたたむ">−</button>
+      </div>
+      <div id="perf-body">
+        <div class="perf-grid">
+          <div><span class="k">FPS / GPU時間</span><strong id="m-fps">-- fps / -- ms</strong></div>
+          <div><span class="k">描画オブジェクト</span><strong id="m-counts">3DGS 0 / ドット 0</strong></div>
+          <div><span class="k">ガウシアン描画数</span><strong id="m-gauss">0 個</strong></div>
+          <div><span class="k">ドット板描画数</span><strong id="m-quads">0 枚</strong></div>
+        </div>
+        <div class="vram-compare">
+          <div class="vram-row">
+            <span>実効GPUメモリ</span>
+            <strong id="m-vram-now">0.0 MB</strong>
+          </div>
+          <div class="meter-track"><div id="m-vram-bar" class="meter-fill cyan"></div></div>
+          <div class="vram-sub">
+            <span id="m-vram-raw">全3DGS換算: 0.0 MB</span>
+            <span id="m-vram-saved" class="saved-tag">軽量化 -0%</span>
+          </div>
+          <div class="vram-foot" id="m-heap">テクスチャ確保計: 0.0 MB</div>
+        </div>
+      </div>
+    </section>
 
-    <!-- ラリーモード用バナー -->
-    <div id="rally-hud" hidden>
-      <div class="rally-item"><span class="lbl">残り時間</span><strong id="rally-time">30.0s</strong></div>
-      <div class="rally-item"><span class="lbl">ドット変身</span><strong id="rally-converted">0 / 0</strong></div>
-      <div class="rally-item"><span class="lbl">スター回収</span><strong id="rally-stars">0 / 0</strong></div>
-      <div class="rally-item"><span class="lbl">スコア</span><strong id="rally-score">0</strong></div>
-    </div>
-
-    <!-- ラリー結果モーダル -->
-    <div id="rally-result" hidden>
-      <div class="card">
-        <h2 id="res-title">🎉 コンプリート！</h2>
-        <p id="res-detail"></p>
-        <div class="btns">
-          <button id="res-retry" class="primary">もう一度挑戦</button>
-          <button id="res-free">フリードライブに戻る</button>
+    <!-- 中央上：バトルモード専用HUD（WAVE・HP・VRAM過負荷ゲージ・必殺スキャンゲージ・EXP） -->
+    <div id="battle-hud">
+      <div class="b-top">
+        <div class="b-stat"><span class="lbl">WAVE</span><strong id="b-wave">1</strong></div>
+        <div class="b-stat"><span class="lbl">シールド</span><strong id="b-hp">❤️❤️❤️❤️❤️</strong></div>
+        <div class="b-stat"><span class="lbl">撃破</span><strong id="b-kills">0</strong></div>
+        <div class="b-stat"><span class="lbl">SCORE</span><strong id="b-score">0</strong></div>
+      </div>
+      <div class="b-bars">
+        <div class="b-bar-wrap" title="野生の3DGSが増えすぎて100%になるとメモリパンクでゲームオーバー！ドット化して減らそう！">
+          <span class="b-lbl">⚠️ 未圧縮3DGSメモリ負荷</span>
+          <div class="b-track"><div id="b-overload-fill" class="b-fill danger"></div></div>
+          <span id="b-overload-txt" class="b-val">0 / 80 MB</span>
+        </div>
+        <div class="b-bar-wrap" title="100%でSpaceキーを押すと画面広域を一気にドット化する超スキャンノヴァ発動！">
+          <span class="b-lbl">⚡ 超スキャン波ゲージ</span>
+          <div class="b-track"><div id="b-nova-fill" class="b-fill cyan"></div></div>
+          <span id="b-nova-txt" class="b-val">READY!</span>
+        </div>
+        <div class="b-bar-wrap exp-wrap">
+          <span class="b-lbl" id="b-lv">Lv.1</span>
+          <div class="b-track thin"><div id="b-exp-fill" class="b-fill gold"></div></div>
+          <span id="b-combo" class="combo-tag"></span>
         </div>
       </div>
     </div>
 
-    <!-- ジオラマ編集バー（ジオラマモード時のみ表示） -->
+    <!-- 性能比較・実験モードバー -->
+    <div id="sandbox-bar" hidden>
+      <span class="bar-lbl">📊 負荷ベンチマーク実験：</span>
+      <button id="sb-add10">➕ オブジェクト +10個追加</button>
+      <button id="sb-all-3dgs">🌫️ 全員を3DGSにする（重い）</button>
+      <button id="sb-all-pixel" class="primary-sm">⚡ 全員をドット絵にする（超軽量！）</button>
+      <button id="sb-reset">🔄 標準の数に戻す</button>
+    </div>
+
+    <!-- ジオラマ編集バー -->
     <div id="diorama-bar" hidden>
       <div class="bar-row">
         <span class="bar-lbl">クリックで配置：</span>
@@ -95,12 +133,10 @@
       </div>
     </div>
 
-    <!-- 右側クイックパネル：一括変身・スライス分解・自分のスキャン読込 -->
+    <!-- 右側クイックパネル -->
     <aside id="quick-box">
-      <button id="btn-wave-pixel" class="pulse-btn">⚡ 次元スキャン波（ドット化）</button>
-      <button id="btn-wave-3dgs" class="sub-btn">🌫️ 実物3DGSに戻す波</button>
       <div class="mini-slider">
-        <span>層のすき間（分解）</span>
+        <span>層のすき間（分解プレビュー）</span>
         <input id="explode-range" type="range" min="1" max="3" step="0.05" value="1" />
       </div>
       <label class="chk"><input type="checkbox" id="chk-outline" checked /> 輪郭線くっきり</label>
@@ -110,14 +146,35 @@
       </label>
     </aside>
 
-    <!-- カスタムスキャン召喚時の選択モーダル -->
+    <!-- レベルアップ3択モーダル -->
+    <div id="upgrade-modal" hidden>
+      <div class="card wide">
+        <h2>⬆️ LEVEL UP! 強化モジュールを選択</h2>
+        <p>キーボードの 1 / 2 / 3 キーでも素早く選べます</p>
+        <div id="upgrade-choices" class="upgrade-grid"></div>
+      </div>
+    </div>
+
+    <!-- ゲームオーバー／クリア結果モーダル -->
+    <div id="battle-result" hidden>
+      <div class="card">
+        <h2 id="res-title">💥 MEMORY OVERFLOW!</h2>
+        <p id="res-detail"></p>
+        <div class="btns">
+          <button id="res-retry" class="primary">⚔️ もう一度出撃する</button>
+          <button id="res-sandbox">📊 性能比較モードを見る</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- カスタムスキャン召喚モーダル -->
     <div id="summon-modal" hidden>
       <div class="card">
         <h3>✨ スキャンデータを変換しました！</h3>
         <p id="summon-name"></p>
         <div class="btns">
           <button id="summon-player" class="primary">🚗 自機（乗り物）にする</button>
-          <button id="summon-prop">🏛️ 箱庭の中央に飾る</button>
+          <button id="summon-prop">🏛️ 箱庭に飾る</button>
         </div>
         <div class="btns sub-btns">
           <button id="summon-rot-x">向き補正：X軸+90°</button>
@@ -128,24 +185,23 @@
       </div>
     </div>
 
-    <!-- スマホ・マウス兼用の操作パッド（ドライブ／ラリー中） -->
+    <!-- スマホ・マウス兼用の操作パッド -->
     <div id="touch-controls">
       <div id="stick-zone" title="ドラッグして運転">
         <div id="stick-base"><div id="stick-knob"></div></div>
       </div>
       <div id="action-btns">
-        <button id="act-jump">⬆️ ジャンプ<kbd>E</kbd></button>
-        <button id="act-boost">🔥 ダッシュ<kbd>Shift</kbd></button>
-        <button id="act-pulse" class="accent">⚡ スキャン波<kbd>Space</kbd></button>
+        <button id="act-jump">🔨 ジャンプ/踏潰し<kbd>E</kbd></button>
+        <button id="act-boost">🔥 ドリフト体当り<kbd>Shift</kbd></button>
+        <button id="act-pulse" class="accent">⚡ 超スキャン波<kbd>Space</kbd></button>
       </div>
     </div>
 
     <div id="controls-hint">
-      WASD / 矢印：運転 ｜ Space：次元スキャン波（3DGS⇄ドット変身） ｜ E：ジャンプ ｜ Shift：ダッシュ ｜ 画面ドラッグ：カメラ回転 ｜ ホイール：ズーム ｜ .ply/.spzドロップ対応
+      WASD/矢印：運転 ｜ Shift長押し：ドリフトチャージ＆体当たり撃破 ｜ E：ジャンプ＆空中プレス ｜ Space：超スキャン波 ｜ ドラッグ：視点回転
     </div>
 
-    <!-- ドロップ案内・進捗・トースト -->
-    <div id="drop-overlay" hidden><div>ここにドロップして箱庭へ召喚！（.ply / .splat / .spz / .vox / .png）</div></div>
+    <div id="drop-overlay" hidden><div>ここにドロップして召喚！（.ply / .splat / .spz / .vox / .png）</div></div>
     <div id="loading-overlay">
       <div class="loader-card">
         <div class="loader-title">Splat Stack World を構築中…</div>
