@@ -552,3 +552,26 @@ export function makeArchmage(): SplatData {
   eyes(b, r, 1.08, 0.2, 0.08, 0.045, [1, 0.95, 0.4, 1], [1, 0.5, 0.1, 1]);
   return done(b);
 }
+
+/** 金貨：縦に立った金色のコイン（縁と、真ん中の星の刻印） */
+export function makeCoin(): SplatData {
+  const r = rng(31), b = new Builder();
+  const gold: C4 = [1, 0.78, 0.2, 1];
+  for (let i = 0; i < 1300; i++) {
+    const a = r() * Math.PI * 2, k = Math.sqrt(r());
+    const x = Math.cos(a) * 0.3 * k, y = 0.4 + Math.sin(a) * 0.3 * k;
+    const side = r() < 0.5 ? -1 : 1;
+    // 星の刻印（5つの角）
+    const ang = Math.atan2(y - 0.4, x), rr = k;
+    const starR = 0.32 + 0.22 * Math.max(0, Math.cos(ang * 5 - Math.PI / 2));
+    const rim = k > 0.86, star = rr < starR * 0.9;
+    const c: C4 = rim ? [0.85, 0.58, 0.1, 1] : star ? [1, 0.92, 0.45, 1] : gold;
+    b.add([x, y, side * (rim ? 0.045 : star ? 0.04 : 0.03)], [0.03, 0.03, 0.012], ID, shadeCol(c, 0.9 + 0.2 * (y - 0.4) / 0.3, r));
+  }
+  // 縁の厚み
+  for (let i = 0; i < 300; i++) {
+    const a = r() * Math.PI * 2;
+    b.add([Math.cos(a) * 0.3, 0.4 + Math.sin(a) * 0.3, (r() - 0.5) * 0.09], [0.025, 0.025, 0.025], ID, shadeCol([0.8, 0.55, 0.1, 1], 1, r));
+  }
+  return done(b);
+}

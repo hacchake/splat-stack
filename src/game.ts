@@ -535,6 +535,13 @@ const game = {
 
   // ローグライク（部屋制・扉・天使/悪魔・引き直し・ゴールド・復活）
   portal: null as null | { x: number; z: number; type: PortalType },
+  /** 「まだ残る」を選んだあと、いったん扉から離れるまで確認を出さない */
+  portalSnooze: false,
+  /** 部屋のリザルト用：部屋に入った時点の記録と、累計のスター・被弾数 */
+  roomStart: { t: 0, kills: 0, gold: 0, score: 0, stars: 0, hits: 0 },
+  roomClearT: 0,
+  starsGot: 0,
+  hitsTaken: 0,
   gold: 0,
   rerolls: 1,
   revives: 0,
@@ -633,6 +640,15 @@ function spawnParticles(x: number, y: number, z: number, count: number, color: [
       maxLife: 0.85,
     });
   }
+}
+
+/** 金貨：拾うとゴールド（スターは EXP、金貨はゴールドと見た目で分ける） */
+function dropCoin(x: number, z: number, value: number) {
+  const kind = assets.i_coin ? 'i_coin' : 'star';
+  const c = makeInstance(kind, clampField(x), clampField(z), Math.random() * 6.28, 1, value >= 5 ? 1.25 : 1.0);
+  c.isStar = true; // 吸い寄せ・全回収・扉での片付けはスターと同じ扱い
+  (c as any).coin = value;
+  c.squash = 1.35;
 }
 
 function dropStar(x: number, z: number) {
@@ -743,6 +759,9 @@ function startBattle() {
   game.revives = tl('revive');
   game.gold = 0;
   game.portal = null;
+  game.portalSnooze = false;
+  game.starsGot = 0;
+  game.hitsTaken = 0;
   game.pendingPicks = 0;
   game.padTimer = 0;
   game.slowUntil = 0;
@@ -882,6 +901,7 @@ function clearWave() {
   const bonus = 300 * game.wave + game.hp * 100;
   game.score += bonus;
   game.intermission = 1;
+  game.roomClearT = game.survivalTime;
   const goldGain = room === ROOMS ? 60 + 40 * ch : 4 + room;
   game.gold += goldGain;
   sfx('levelup');
@@ -907,6 +927,55 @@ function clearWave() {
     `+${bonus.toLocaleString()} pt ／ 🪙+${goldGain}　${PORTAL_INFO[type].hint}`,
     '#4ade80', 3.0,
   );
+}
+
+const fmtTime = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+
+/** 扉に触れた：この部屋の簡単なリザルトを見せて、次へ進むか確認する（取り残しがあれば警告） */
+function openPortalConfirm() {
+  const pt = game.portal, p = game.player;
+  if (!pt || !p || game.pausedForModal) return;
+  const rs = game.roomStart;
+  const stars = instances.filter((o) => o.isStar && (o as any).coin === undefined).length;
+  const coins = instances.filter((o) => (o as any).coin !== undefined).length;
+  const enemies = instances.filter((o) => o.isEnemy).length;
+  const items = instances.filter((o) => (o as any).item || (o as any).isTreasure).length;
+  const room = roomOf(game.wave), ch = chapterOf(game.wave);
+  const stat = (icon: string, label: string, val: string) => `<div class="rr-stat"><span>${icon} ${label}</span><b>${val}</b></div>`;
+  const warns: string[] = [];
+  if (stars) warns.push(`⭐ スターがまだ <b>${stars}</b> 個 残っています（拾うと EXP とゲージ）`);
+  if (coins) warns.push(`🪙 金貨がまだ <b>${coins}</b> 枚 残っています`);
+  if (items) warns.push(`🎁 アイテム・宝箱がまだ <b>${items}</b> 個 残っています`);
+  if (enemies) warns.push(`👾 敵がまだ <b>${enemies}</b> 体 残っています（倒すと EXP・ゴールド）`);
+  const html = `
+    <div class="rr-grid">
+      ${stat('⏱️', 'クリアタイム', fmtTime(Math.max(0, game.roomClearT - rs.t)))}
+      ${stat('💥', '撃破', `${game.kills - rs.kills} 体`)}
+      ${stat('⭐', 'スター', `${game.starsGot - rs.stars} 個`)}
+      ${stat('💔', '被弾', `${game.hitsTaken - rs.hits} 回`)}
+      ${stat('🪙', 'ゴールド', `+${game.gold - rs.gold}`)}
+      ${stat('🏆', 'スコア', `+${(game.score - rs.score).toLocaleString()}`)}
+    </div>
+    ${warns.length ? `<div class="rr-warn">${warns.map((w) => `<div>${w}</div>`).join('')}</div>` : '<div class="rr-ok">✨ 取り残しはありません</div>'}`;
+  const info = PORTAL_INFO[pt.type];
+  sfx('pulse');
+  openRoomModal(`🏁 STAGE ${ch}-${room} リザルト`, html, [
+    {
+      icon: info.icon, title: `${info.label}（Enter）`, tag: '進む', color: `rgb(${info.col})`,
+      desc: warns.length ? '取り残しはそのまま消えます。次の部屋へ進みます' : '次の部屋へ進みます',
+      fn: () => enterPortal(),
+    },
+    {
+      icon: '↩️', title: 'まだ残る', tag: '戻る', color: '#94a3b8',
+      desc: '扉の前から離れて、残りを回収してから進む',
+      fn: () => {
+        game.portalSnooze = true;
+        // 扉から少し押し戻す
+        const dx = p.x - pt.x, dz = p.z - pt.z, d = Math.hypot(dx, dz) || 1;
+        game.vx = (dx / d) * 6; game.vz = (dz / d) * 6;
+      },
+    },
+  ], true);
 }
 
 /** 扉に入った：敵と飾りを片付けて自機を中央へ。特別な部屋なら天使・悪魔が現れる */
@@ -940,6 +1009,7 @@ function beginWave(n: number) {
   game.wave = n;
   game.waveKills = 0;
   game.intermission = 0;
+  game.roomStart = { t: game.survivalTime, kills: game.kills, gold: game.gold, score: game.score, stars: game.starsGot, hits: game.hitsTaken };
   game.eliteSpawned = false;
   game.overloadLimitMB = 80 + (n - 1) * 6;
   if (ch - 1 !== game.biome) {
@@ -968,10 +1038,10 @@ function beginWave(n: number) {
 
 // ---------------- 天使・悪魔の部屋 ----------------
 interface RoomChoice { icon: string; title: string; desc: string; tag: string; color: string; disabled?: boolean; fn: () => void }
-function openRoomModal(title: string, desc: string, choices: RoomChoice[]) {
+function openRoomModal(title: string, desc: string, choices: RoomChoice[], descHtml = false) {
   game.pausedForModal = true;
   $('room-title').textContent = title;
-  $('room-desc').textContent = desc;
+  if (descHtml) $('room-desc').innerHTML = desc; else $('room-desc').textContent = desc;
   const box = $('room-choices');
   box.innerHTML = '';
   choices.forEach((c, idx) => {
@@ -1509,8 +1579,14 @@ function killEnemy(e: WorldInstance) {
   if (game.intermission <= 0) game.waveKills++;
   if (game.mode === 'battle') {
     const g = e.isBoss ? (roomOf(game.wave) === ROOMS ? 50 : 25) : e.aiType === 'elite' ? 10 : e.aiType === 'swarm' ? 0 : 1;
-    game.gold += g;
-    if (g >= 10) addPopup(e.x, e.asset.worldHeight * e.scale + 0.9, e.z, `🪙 +${g}`, '#ffd166', 1.1);
+    // ゴールドは金貨として落ちる（拾うと加算）
+    const n = g <= 1 ? g : Math.min(6, Math.ceil(g / 5));
+    for (let k = 0; k < n; k++) {
+      const v = Math.floor(g / n) + (k < g % n ? 1 : 0);
+      const a = (k / Math.max(1, n)) * Math.PI * 2 + Math.random() * 0.6 + 1.3;
+      const r = n > 1 ? 0.8 + Math.random() * 0.7 : 0.45;
+      dropCoin(e.x + Math.cos(a) * r, e.z + Math.sin(a) * r, v);
+    }
   }
   if (e.isBoss) {
     game.bossAlive = instances.some((x) => x.isBoss);
@@ -1595,6 +1671,7 @@ function killEnemy(e: WorldInstance) {
 function hurtPlayer() {
   if (game.invulnTimer > 0 || game.battleOver || !game.player) return;
   game.hp = Math.max(0, game.hp - 1);
+  game.hitsTaken++;
   game.invulnTimer = 1.25;
   game.combo = 0;
   game.hitstop = 0.045;
@@ -2065,6 +2142,7 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'KeyR') { rerollUpgrade(); return; }
   }
   if (!($('room-modal').hidden)) {
+    if (e.code === 'Enter' || e.code === 'NumpadEnter') { ($('room-choices').children[0] as HTMLButtonElement | undefined)?.click(); e.preventDefault(); return; }
     const m = /^(?:Digit|Numpad)([12])$/.exec(e.code);
     if (m) { ($('room-choices').children[Number(m[1]) - 1] as HTMLButtonElement | undefined)?.click(); return; }
   }
@@ -3371,7 +3449,11 @@ function stepWorld(dt: number) {
     // ---- WAVE進行：ノルマ撃破 → クリア演出 → 次WAVE（3の倍数はボスWAVE） ----
     if (game.intermission > 0) {
       const pt = game.portal;
-      if (pt && Math.hypot(p.x - pt.x, p.z - pt.z) < 1.5 && p.y < 0.5) enterPortal();
+      if (pt) {
+        const dPt = Math.hypot(p.x - pt.x, p.z - pt.z);
+        if (game.portalSnooze) { if (dPt > 2.6) game.portalSnooze = false; }
+        else if (dPt < 1.5 && p.y < 0.5) openPortalConfirm();
+      }
     } else if (game.waveKills >= game.waveQuota && !game.bossAlive) {
       clearWave();
     }
@@ -4016,7 +4098,15 @@ function stepWorld(dt: number) {
           instances.splice(i, 1);
           sfx('star');
           spawnParticles(o.x, 0.35, o.z, 10, [1.0, 0.88, 0.25], 2.4);
+          const coin = (o as any).coin as number | undefined;
+          if (coin !== undefined) {
+            // 金貨：ゴールドだけ増える
+            game.gold += coin;
+            addPopup(o.x, 1.1, o.z, `🪙+${coin}`, '#ffd166', coin >= 5 ? 1.0 : 0.8);
+            continue;
+          }
           game.score += 50;
+          if (game.mode === 'battle') game.starsGot++;
           game.nova = Math.min(100, game.nova + 2.6 * game.novaChargeMul);
           gainExp(1);
         }
@@ -4080,7 +4170,7 @@ function stepWorld(dt: number) {
       inst.y = 0.25 + Math.sin(performance.now() * 0.004 + inst.id) * 0.12;
     }
     if (inst.isStar) {
-      inst.heading += dt * 3.0;
+      inst.heading += dt * ((inst as any).coin !== undefined ? 4.5 : 3.0);
       inst.y = 0.18 + Math.sin(performance.now() * 0.005 + inst.id) * 0.09;
     }
     if (inst.hitFlash && inst.hitFlash > 0) {

@@ -11,7 +11,7 @@ import { I3, type M3, type V3 } from './math';
 import {
   makeSlime, makeBat, makeGolem, makeUrchin, makeEyeball, makeBomb, makeGhost, makeCrystal, makeSprout,
   makeJelly, makeImp, makeCrab, makeSnail, makeFrog, makeWisp, makeMage, makeKingSlime, makeHeart, makeMagnet,
-  makeNinja, makeTurtle, makeBee, makeKnight, makePuffer, makeVoid, makeCloud, makeRoller, makeDragon, makeQueenBee, makeArchmage,
+  makeNinja, makeTurtle, makeBee, makeKnight, makePuffer, makeVoid, makeCloud, makeRoller, makeDragon, makeQueenBee, makeArchmage, makeCoin,
 } from './monsters';
 
 export interface WorldAsset {
@@ -1233,6 +1233,7 @@ export async function loadBuiltinWorldAssets(
     { id: 'b_mage', label: '大魔導士', make: makeArchmage, slices: 30, res: 52, width: 1.3 },
     // ---- アイテム専用 ----
     { id: 'i_heart', label: 'ハート', make: makeHeart, slices: 18, res: 36, width: 0.8 },
+    { id: 'i_coin', label: '金貨', make: makeCoin, slices: 14, res: 32, width: 0.62 },
     { id: 'i_magnet', label: 'マグネット', make: makeMagnet, slices: 18, res: 36, width: 0.8 },
   ];
 
