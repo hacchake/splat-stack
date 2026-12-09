@@ -548,6 +548,8 @@ const game = {
   rerolls: 1,
   revives: 0,
   pendingPicks: 0,
+  /** まだ選んでいないレベルアップの数（1フレームで何度も上がったとき、画面が開いているときに貯める） */
+  levelQueue: 0,
   dmgMul: 1.0,
   roomFadeAt: 0,
   padTimer: 0,
@@ -768,6 +770,7 @@ function startBattle() {
   game.starTimer = 0;
   game.hitsTaken = 0;
   game.pendingPicks = 0;
+  game.levelQueue = 0;
   game.padTimer = 0;
   game.slowUntil = 0;
   game.burstAt = 0;
@@ -948,7 +951,7 @@ function openPortalConfirm() {
   const stat = (icon: string, label: string, val: string) => `<div class="rr-stat"><span>${icon} ${label}</span><b>${val}</b></div>`;
   const warns: string[] = [];
   if (coins) warns.push(`🪙 コインがまだ <b>${coins}</b> 枚 残っています（拾うと EXP とゴールド）`);
-  if (items) warns.push(`🎁 アイテム・宝箱がまだ <b>${items}</b> 個 残っています`);
+  if (items) warns.push(`🎁 アイテム・宝箱が <b>${items}</b> 個 落ちています（これは次の部屋にも残ります）`);
   if (enemies) warns.push(`👾 敵がまだ <b>${enemies}</b> 体 残っています（倒すと EXP・ゴールド）`);
   const html = `
     <div class="rr-grid">
@@ -964,7 +967,7 @@ function openPortalConfirm() {
   openRoomModal(`🏁 STAGE ${ch}-${room} リザルト`, html, [
     {
       icon: info.icon, title: `${info.label}（Enter）`, tag: '進む', color: `rgb(${info.col})`,
-      desc: warns.length ? '取り残しはそのまま消えます。次の部屋へ進みます' : '次の部屋へ進みます',
+      desc: coins || enemies ? '残ったコインと敵は消えます。次の部屋へ進みます' : '次の部屋へ進みます',
       fn: () => enterPortal(),
     },
     {
@@ -978,6 +981,7 @@ function openPortalConfirm() {
       },
     },
   ], true);
+  $('room-modal').dataset.enter = '1';
 }
 
 /** 扉に入った：敵と飾りを片付けて自機を中央へ。特別な部屋なら天使・悪魔が現れる */
@@ -1042,6 +1046,7 @@ function beginWave(n: number) {
 interface RoomChoice { icon: string; title: string; desc: string; tag: string; color: string; disabled?: boolean; fn: () => void }
 function openRoomModal(title: string, desc: string, choices: RoomChoice[], descHtml = false) {
   game.pausedForModal = true;
+  $('room-modal').dataset.enter = '';
   $('room-title').textContent = title;
   if (descHtml) $('room-desc').innerHTML = desc; else $('room-desc').textContent = desc;
   const box = $('room-choices');
@@ -1062,6 +1067,7 @@ function openRoomModal(title: string, desc: string, choices: RoomChoice[], descH
       $('room-modal').hidden = true;
       game.pausedForModal = false;
       c.fn();
+      openQueuedLevelUp();
     };
     box.appendChild(btn);
   });
@@ -2036,6 +2042,8 @@ function selectUpgrade(idx: number) {
   if (game.pendingPicks > 0) {
     game.pendingPicks--;
     openUpgradeModal('devil');
+  } else {
+    openQueuedLevelUp();
   }
 }
 
@@ -2097,7 +2105,10 @@ function refreshPlayerLook() {
   if (assets[id]) { swap(); return; }
   if (carBaking.has(id)) return;
   carBaking.add(id);
-  buildCarVariant(world, id, parts, game.theme).then((a) => {
+  const bakeTheme = game.theme;
+  buildCarVariant(world, id, parts, bakeTheme).then((a) => {
+    // 焼いている間にパレットを切り替えていたら、今のパレットに塗り直す
+    if (game.theme !== bakeTheme) world.recolorAsset(a, game.theme);
     assets[id] = a;
     carBaking.delete(id);
     // 焼いている間にさらにスキルを取っていたら、最新の形だけ使う
@@ -2123,12 +2134,20 @@ function updateSkillBar() {
 
 function gainExp(amount: number) {
   game.exp += amount * game.expMul;
-  if (game.exp >= game.nextExp && !game.battleOver) {
+  while (game.exp >= game.nextExp && !game.battleOver) {
     game.exp -= game.nextExp;
     game.level++;
     game.nextExp = Math.round(game.nextExp * 1.3 + 3);
-    openUpgradeModal('level');
+    game.levelQueue++;
   }
+  openQueuedLevelUp();
+}
+
+/** 貯まっているレベルアップがあれば、ほかの画面が閉じているときに1つずつスキル選択を開く */
+function openQueuedLevelUp() {
+  if (game.levelQueue <= 0 || game.pausedForModal || game.battleOver) return;
+  game.levelQueue--;
+  openUpgradeModal('level');
 }
 
 // ---------------- 入力管理（キーボード・仮想スティック・カメラドラッグ） ----------------
@@ -2187,7 +2206,7 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'KeyR') { rerollUpgrade(); return; }
   }
   if (!($('room-modal').hidden)) {
-    if (e.code === 'Enter' || e.code === 'NumpadEnter') { ($('room-choices').children[0] as HTMLButtonElement | undefined)?.click(); e.preventDefault(); return; }
+    if ((e.code === 'Enter' || e.code === 'NumpadEnter') && $('room-modal').dataset.enter === '1') { ($('room-choices').children[0] as HTMLButtonElement | undefined)?.click(); e.preventDefault(); return; }
     const m = /^(?:Digit|Numpad)([123])$/.exec(e.code);
     if (m) { ($('room-choices').children[Number(m[1]) - 1] as HTMLButtonElement | undefined)?.click(); return; }
   }
@@ -5200,6 +5219,10 @@ $('btn-rec').onclick = () => void recordShowcaseLoop();
 let lastTime = performance.now();
 function loop() {
   requestAnimationFrame(loop);
+  frame();
+}
+/** 1フレーム分の更新と描画（デバッグ用の手動送りからも呼ぶ） */
+function frame() {
   if (game.recording) return;
 
   const now = performance.now();
@@ -5468,6 +5491,6 @@ function drawExtraOverlay(W: number, H: number, dpr: number, stats: WorldRenderS
 // 開発サーバー（npm run dev）のときだけ、動作確認用に内部状態を触れるようにする（本番ビルドには入らない）
 if (import.meta.env.DEV) {
   Object.assign(window as unknown as Record<string, unknown>, {
-    __dbg: { game, meta, instances, zones, clearWave, enterPortal, beginWave, openMetaModal, hurtPlayer, endBattle, killEnemy, setPlayMode, startBench, startDemo, updateSkillBar, syncSatellites, assets, makeEnemy, spawnEnemy, setPaused, tick: () => loop(), setZoom: (z: number) => { zoomMul = z; } },
+    __dbg: { game, meta, instances, zones, gainExp, openPortalConfirm, clearWave, enterPortal, beginWave, openMetaModal, hurtPlayer, endBattle, killEnemy, setPlayMode, startBench, startDemo, updateSkillBar, syncSatellites, assets, makeEnemy, spawnEnemy, setPaused, tick: () => frame(), setZoom: (z: number) => { zoomMul = z; } },
   });
 }
