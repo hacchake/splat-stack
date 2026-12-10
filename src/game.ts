@@ -236,7 +236,9 @@ interface Puddle { x: number; z: number; r: number; life: number; maxLife: numbe
 interface Delayed { t: number; fn: () => void }
 
 /** 敵の3DGS弾 */
-interface Projectile { x: number; z: number; vx: number; vz: number; life: number; kind?: 'bullet' | 'snipe' | 'mine' | 'fire' | 'strike' }
+interface Projectile { x: number; z: number; vx: number; vz: number; life: number; kind?: 'bullet' | 'snipe' | 'mine' | 'fire' | 'strike' | 'ink' | 'lava' | 'root' | 'lob' | 'drill';
+  /** 放物線で飛ぶ弾（lob）の出発点と、予告つき攻撃の全体の長さ */
+  ox?: number; oz?: number; max?: number }
 /** ボス着地の衝撃波リング（ジャンプで回避） */
 interface Hazard { x: number; z: number; r: number; maxR: number; speed: number; hitDone: boolean }
 /** 変換の瞬間に輪切り面が弾け飛ぶ演出 */
@@ -337,10 +339,10 @@ const BIOME_TERRAIN: BiomeTerrain[] = [
 ];
 /** バイオームごとに出やすい敵（重み×1.8） */
 const BIOME_FAV: string[][] = [
-  ['hopper', 'leaper', 'healer', 'splitter', 'bee', 'roller'],
-  ['orbiter', 'mineLayer', 'spreader', 'bomber', 'turtle', 'puffer'],
-  ['wisp', 'blinker', 'tank', 'charger', 'cloud', 'knight'],
-  ['sniper', 'shooter', 'summoner', 'blinker', 'ninja', 'voidOrb'],
+  ['hopper', 'leaper', 'healer', 'splitter', 'bee', 'roller', 'stump', 'mimic'],
+  ['orbiter', 'mineLayer', 'spreader', 'bomber', 'turtle', 'puffer', 'cactus', 'magman', 'mole'],
+  ['wisp', 'blinker', 'tank', 'charger', 'cloud', 'knight', 'penguin', 'windup'],
+  ['sniper', 'shooter', 'summoner', 'blinker', 'ninja', 'voidOrb', 'pumpkin', 'octopus', 'daruma'],
 ];
 const terrainOf = (biome: number) => BIOME_TERRAIN[biome % BIOME_TERRAIN.length];
 
@@ -543,6 +545,8 @@ const game = {
   starsGot: 0,
   /** 無敵スターの残り時間 */
   starTimer: 0,
+  /** 墨や根っこで足が遅くなっている残り時間 */
+  mireT: 0,
   hitsTaken: 0,
   gold: 0,
   rerolls: 1,
@@ -768,6 +772,7 @@ function startBattle() {
   game.portalSnooze = false;
   game.starsGot = 0;
   game.starTimer = 0;
+  game.mireT = 0;
   game.hitsTaken = 0;
   game.pendingPicks = 0;
   game.levelQueue = 0;
@@ -1318,6 +1323,11 @@ function spawnEnemy(forceAngle?: number, asBoss = false) {
   if (w >= 3) table.push(['puffer', 8], ['knight', 7]);
   if (w >= 4) table.push(['turtle', 7], ['cloud', 6]);
   if (w >= 5) table.push(['voidOrb', 5]);
+  table.push(['penguin', 7], ['mimic', 4]);
+  if (w >= 2) table.push(['magman', 7], ['windup', 7], ['cactus', 7]);
+  if (w >= 3) table.push(['octopus', 7], ['pumpkin', 6]);
+  if (w >= 4) table.push(['mole', 6], ['stump', 5]);
+  if (w >= 5) table.push(['daruma', 4]);
   const fav = BIOME_FAV[game.biome % BIOME_FAV.length];
   for (const t of table) if (fav.includes(t[0])) t[1] *= 1.8;
   let total = 0;
@@ -1342,7 +1352,8 @@ function spawnEnemy(forceAngle?: number, asBoss = false) {
 type EnemyType = 'hopper' | 'chaser' | 'charger' | 'shooter' | 'splitter'
   | 'swarm' | 'bomber' | 'healer' | 'blinker' | 'spreader' | 'elite'
   | 'tank' | 'summoner' | 'sniper' | 'orbiter' | 'mineLayer' | 'leaper' | 'wisp'
-  | 'ninja' | 'turtle' | 'bee' | 'knight' | 'puffer' | 'voidOrb' | 'cloud' | 'roller';
+  | 'ninja' | 'turtle' | 'bee' | 'knight' | 'puffer' | 'voidOrb' | 'cloud' | 'roller'
+  | 'magman' | 'penguin' | 'windup' | 'mimic' | 'cactus' | 'octopus' | 'stump' | 'mole' | 'pumpkin' | 'daruma';
 
 /**
  * 敵の種類ごとの見た目・HP・足元リング色・名前。
@@ -1374,6 +1385,16 @@ const ENEMY_CONFIG: Record<EnemyType, { kind: string; hp: number; scale: number;
   voidOrb: { kind: 'm_void', hp: 90, scale: 1.0, ring: [0.6, 0.2, 1.0, 0.85], name: 'ボイド' },
   cloud: { kind: 'm_cloud', hp: 60, scale: 1.0, ring: [1.0, 0.95, 0.3, 0.7], name: '雷雲' },
   roller: { kind: 'm_roller', hp: 75, scale: 1.0, ring: [0.85, 0.6, 0.4, 0.7], name: 'アルマジロ' },
+  magman: { kind: 'm_magman', hp: 70, scale: 1.0, ring: [1.0, 0.45, 0.1, 0.8], name: 'マグマン' },
+  penguin: { kind: 'm_penguin', hp: 55, scale: 0.95, ring: [0.4, 0.6, 0.95, 0.7], name: 'ペンギン兵' },
+  windup: { kind: 'm_windup', hp: 90, scale: 1.0, ring: [0.9, 0.3, 0.25, 0.75], name: 'ゼンマイ兵' },
+  mimic: { kind: 'm_mimic', hp: 100, scale: 1.0, ring: [0.95, 0.75, 0.25, 0.3], name: 'ミミック' },
+  cactus: { kind: 'm_cactus', hp: 85, scale: 1.0, ring: [0.4, 0.8, 0.3, 0.75], name: 'サボテンボクサー' },
+  octopus: { kind: 'm_octo', hp: 60, scale: 1.0, ring: [0.75, 0.3, 0.45, 0.75], name: 'タコ砲兵' },
+  stump: { kind: 'm_stump', hp: 140, scale: 1.05, ring: [0.55, 0.4, 0.2, 0.8], name: 'キリカブじいさん' },
+  mole: { kind: 'm_mole', hp: 70, scale: 1.0, ring: [1.0, 0.6, 0.15, 0.75], name: 'ドリルモグラ' },
+  pumpkin: { kind: 'm_pumpkin', hp: 65, scale: 1.0, ring: [1.0, 0.55, 0.1, 0.75], name: 'カボチャ爆弾魔' },
+  daruma: { kind: 'm_daruma', hp: 220, scale: 1.1, ring: [0.9, 0.2, 0.15, 0.9], name: 'ダルマ武者' },
   elite: { kind: 'm_king', hp: 300, scale: 1.4, ring: [1.0, 0.85, 0.2, 0.95], name: 'キングスライム' },
 };
 
@@ -1532,6 +1553,18 @@ function damageEnemy(
     if (-(fx * kx + fz * kz) / kl > 0.3) {
       dmg *= 0.25;
       if (Math.random() < 0.3) addPopup(e.x, 1.6, e.z, '🛡️ GUARD', '#93c5fd', 0.85);
+    }
+  }
+  // ゼンマイ切れのゼンマイ兵は2倍、ダルマ武者は重い一撃以外を軽減
+  if (e.aiType === 'windup' && ((e as any).rest ?? 0) > 0) dmg *= 2;
+  if (e.aiType === 'daruma' && !isHeavy) dmg *= 0.6;
+  // サボテンボクサー：叩かれるとトゲを全方向に飛ばして反撃（少し間をあける）
+  if (e.aiType === 'cactus' && game.mode === 'battle') {
+    const nowMs = performance.now();
+    if (nowMs - ((e as any).spikeAt ?? 0) > 1800) {
+      (e as any).spikeAt = nowMs;
+      const off = Math.random() * Math.PI;
+      for (let k = 0; k < 8; k++) fireProjectile(e.x, e.z, Math.cos(off + k * Math.PI / 4), Math.sin(off + k * Math.PI / 4), 4.2);
     }
   }
   e.hp = Math.max(0, e.hp - dmg);
@@ -3323,6 +3356,7 @@ function stepWorld(dt: number) {
 
   if (game.bumpCooldown > 0) game.bumpCooldown -= dt;
   if (game.invulnTimer > 0) game.invulnTimer = Math.max(0, game.invulnTimer - dt);
+  if (game.mireT > 0) game.mireT = Math.max(0, game.mireT - dt);
   if (game.starTimer > 0 && game.player) {
     // 無敵スター中：足元の輪が虹色に光る
     game.starTimer = Math.max(0, game.starTimer - dt);
@@ -3404,7 +3438,7 @@ function stepWorld(dt: number) {
         zSpeed = Math.max(zSpeed, 2.3);
         zAccel = Math.min(zAccel, 0.25);
       }
-      const maxSpeed = (boosting ? 8.8 : 5.7) * game.speedMul * zSpeed * (game.starTimer > 0 ? 1.3 : 1);
+      const maxSpeed = (boosting ? 8.8 : 5.7) * game.speedMul * zSpeed * (game.starTimer > 0 ? 1.3 : 1) * (game.mireT > 0 && game.starTimer <= 0 ? 0.5 : 1);
       const accel = (il > 0.05 ? (boosting ? 15 : 19) : 9.5) * zAccel;
       game.vx += (wx * maxSpeed - game.vx) * Math.min(1, accel * dt);
       game.vz += (wz * maxSpeed - game.vz) * Math.min(1, accel * dt);
@@ -3973,6 +4007,160 @@ function stepWorld(dt: number) {
           e.vx += ux * 1.2 * 4.2 * dt;
           e.vz += uz * 1.2 * 4.2 * dt;
         }
+      } else if (e.aiType === 'magman') {
+        // マグマン：追いかけながら、通ったあとに溶岩だまりを残す
+        e.vx += ux * 2.1 * 4.2 * dt;
+        e.vz += uz * 2.1 * 4.2 * dt;
+        const lt = ((e as any).lavaT ?? 0) - dt;
+        (e as any).lavaT = lt;
+        if (lt <= 0 && Math.hypot(e.vx, e.vz) > 0.5) {
+          (e as any).lavaT = 0.42;
+          let pools = 0;
+          for (const q of projectiles) if (q.kind === 'lava') pools++;
+          if (pools < 40) projectiles.push({ x: e.x, z: e.z, vx: 0, vz: 0, life: 2.6, max: 2.6, kind: 'lava' });
+        }
+      } else if (e.aiType === 'penguin') {
+        // ペンギン兵：腹ばいになって一直線に滑ってくる
+        const sl = (e as any).slide as { dx: number; dz: number; t: number } | undefined;
+        if (sl) {
+          sl.t -= dt;
+          e.vx = sl.dx * 9.5; e.vz = sl.dz * 9.5;
+          if (clampField(e.x + e.vx * dt) !== e.x + e.vx * dt) sl.dx = -sl.dx;
+          if (clampField(e.z + e.vz * dt) !== e.z + e.vz * dt) sl.dz = -sl.dz;
+          if (sl.t <= 0) { (e as any).slide = undefined; e.aiTimer = 2.4 + Math.random(); e.squash = 1.2; }
+        } else {
+          e.vx += ux * 1.6 * 4.2 * dt;
+          e.vz += uz * 1.6 * 4.2 * dt;
+          if ((e.aiTimer ?? 0) < 0.4 && (e.aiTimer ?? 0) > 0) e.wobbleAmp = Math.max(e.wobbleAmp, 0.18);
+          if ((e.aiTimer ?? 0) <= 0 && dist < 8) {
+            (e as any).slide = { dx: ux, dz: uz, t: 1.0 };
+            e.squash = 0.6;
+            spawnParticles(e.x, 0.1, e.z, 6, [0.85, 0.92, 1], 1.8);
+          }
+        }
+      } else if (e.aiType === 'windup') {
+        // ゼンマイ兵：向きを決めたらまっすぐ歩き続け、ゼンマイが切れると止まる（止まっている間は2倍ダメージ）
+        const rest = (e as any).rest ?? 0;
+        const wd = (e as any).wind as { dx: number; dz: number; t: number } | undefined;
+        if (rest > 0) {
+          (e as any).rest = rest - dt;
+          e.vx *= Math.exp(-8 * dt); e.vz *= Math.exp(-8 * dt);
+          e.wobbleAmp = Math.max(e.wobbleAmp, 0.06);
+        } else if (wd) {
+          wd.t -= dt;
+          e.vx += (wd.dx * 3.4 - e.vx) * Math.min(1, 6 * dt);
+          e.vz += (wd.dz * 3.4 - e.vz) * Math.min(1, 6 * dt);
+          if (wd.t <= 0) {
+            (e as any).wind = undefined;
+            (e as any).rest = 1.8;
+            addPopup(e.x, 1.6, e.z, '💤 ゼンマイ切れ', '#fca5a5', 0.85);
+          }
+        } else {
+          (e as any).wind = { dx: ux, dz: uz, t: 2.6 };
+          e.squash = 1.2;
+        }
+      } else if (e.aiType === 'mimic') {
+        // ミミック：宝箱のふりをしてじっと待ち、近づくと噛みつきながら追いかける
+        const st = (e as any).bite ?? 0; // >0 追いかけ中 / <0 ひと休み / 0 待ち伏せ
+        if (st > 0) {
+          (e as any).bite = st - dt <= 0 ? -1.4 : st - dt;
+          e.vx += ux * 4.6 * 4.2 * dt;
+          e.vz += uz * 4.6 * 4.2 * dt;
+          if (Math.random() < dt * 4) e.squash = 0.75;
+        } else if (st < 0) {
+          (e as any).bite = Math.min(0, st + dt);
+          e.vx *= Math.exp(-5 * dt); e.vz *= Math.exp(-5 * dt);
+          if ((e as any).bite === 0 && dist < 6) (e as any).bite = 2.6;
+        } else {
+          e.vx *= Math.exp(-8 * dt); e.vz *= Math.exp(-8 * dt);
+          if (dist < 3.3) {
+            (e as any).bite = 2.8;
+            e.squash = 1.5;
+            e.ringColor = [1.0, 0.75, 0.2, 0.9];
+            addPopup(e.x, 1.5, e.z, '😱 ミミックだ！', '#fbbf24', 1.0);
+            sfx('bump');
+          }
+        }
+      } else if (e.aiType === 'cactus') {
+        // サボテンボクサー：じりじり近づいて、間合いに入るとパンチで踏み込む
+        e.vx += ux * 2.0 * 4.2 * dt;
+        e.vz += uz * 2.0 * 4.2 * dt;
+        if ((e.aiTimer ?? 0) <= 0 && dist < 2.4) {
+          e.aiTimer = 1.5;
+          e.vx += ux * 9; e.vz += uz * 9;
+          e.squash = 1.3;
+        }
+      } else if (e.aiType === 'octopus') {
+        // タコ砲兵：距離をとって墨弾を3発。当たると足が遅くなる
+        const want = 5.0;
+        const radial = dist > want + 0.8 ? 1 : dist < want - 0.8 ? -1 : 0;
+        e.vx += ux * radial * 2.0 * 4.2 * dt;
+        e.vz += uz * radial * 2.0 * 4.2 * dt;
+        if ((e.aiTimer ?? 0) <= 0 && dist < 11) {
+          e.aiTimer = 2.6;
+          const base = Math.atan2(uz, ux);
+          for (let k = -1; k <= 1; k++) {
+            const a = base + k * 0.2;
+            projectiles.push({ x: e.x, z: e.z, vx: Math.cos(a) * 5.2, vz: Math.sin(a) * 5.2, life: 3.0, kind: 'ink' });
+          }
+          e.squash = 0.75;
+        }
+      } else if (e.aiType === 'stump') {
+        // キリカブじいさん：ほとんど動かず、自機の足元に根っこを生やして足止めする
+        e.vx += ux * 0.5 * 4.2 * dt;
+        e.vz += uz * 0.5 * 4.2 * dt;
+        if ((e.aiTimer ?? 0) <= 0 && dist < 10) {
+          e.aiTimer = 3.6;
+          projectiles.push({ x: clampField(p.x + game.vx * 0.3), z: clampField(p.z + game.vz * 0.3), vx: 0, vz: 0, life: 0.9, max: 0.9, kind: 'root' });
+          e.wobbleAmp = Math.max(e.wobbleAmp, 0.2);
+        }
+      } else if (e.aiType === 'mole') {
+        // ドリルモグラ：地面にもぐって、自機の真下から飛び出す（足元に予告の円）
+        const H = e.asset.worldHeight * e.scale;
+        const ml = (e as any).mole as { ph: 'dig' | 'under'; t: number } | undefined;
+        if (ml?.ph === 'dig') {
+          ml.t -= dt;
+          e.vx = 0; e.vz = 0;
+          e.y = -H * (1 - Math.max(0, ml.t) / 0.5);
+          if (Math.random() < dt * 20) spawnParticles(e.x, 0.1, e.z, 1, [0.55, 0.4, 0.25], 1.6);
+          if (ml.t <= 0) {
+            (e as any).under = true;
+            e.x = clampField(p.x + game.vx * 0.4);
+            e.z = clampField(p.z + game.vz * 0.4);
+            projectiles.push({ x: e.x, z: e.z, vx: 0, vz: 0, life: 0.9, max: 0.9, kind: 'drill' });
+            (e as any).mole = { ph: 'under', t: 0.9 };
+          }
+        } else if (ml?.ph === 'under') {
+          ml.t -= dt;
+          e.vx = 0; e.vz = 0; e.y = -H;
+          if (ml.t <= 0) {
+            (e as any).mole = undefined;
+            (e as any).under = false;
+            e.y = 0; (e as any).vy = 5.5;
+            e.squash = 1.5;
+            e.aiTimer = 3.8 + Math.random();
+          }
+        } else {
+          e.vx += ux * 1.5 * 4.2 * dt;
+          e.vz += uz * 1.5 * 4.2 * dt;
+          if ((e.aiTimer ?? 0) <= 0 && dist < 9 && e.y <= 0.01) (e as any).mole = { ph: 'dig', t: 0.5 };
+        }
+      } else if (e.aiType === 'pumpkin') {
+        // カボチャ爆弾魔：離れたところからカボチャ爆弾を放り投げる（落ちる場所に予告の円）
+        const want = 5.5;
+        const radial = dist > want + 0.8 ? 1 : dist < want - 0.8 ? -1 : 0;
+        e.vx += ux * radial * 1.8 * 4.2 * dt;
+        e.vz += uz * radial * 1.8 * 4.2 * dt;
+        if ((e.aiTimer ?? 0) <= 0 && dist < 11) {
+          e.aiTimer = 2.8;
+          projectiles.push({ x: clampField(p.x + game.vx * 0.6), z: clampField(p.z + game.vz * 0.6), vx: 0, vz: 0, life: 1.15, max: 1.15, kind: 'lob', ox: e.x, oz: e.z });
+          e.squash = 1.25;
+        }
+      } else if (e.aiType === 'daruma') {
+        // ダルマ武者：ゆらゆら揺れながら重たく迫る。とても固い
+        e.vx += ux * 1.3 * 4.2 * dt;
+        e.vz += uz * 1.3 * 4.2 * dt;
+        e.wobbleAmp = Math.max(e.wobbleAmp, 0.08);
       } else if (e.aiType === 'boss') {
         const enraged = (e.hp ?? 1) / (e.maxHp ?? 1) < 0.5;
         const bSpd = (1.75 + game.wave * 0.06) * (enraged ? 1.3 : 1);
@@ -4080,6 +4268,33 @@ function stepWorld(dt: number) {
       pr.life -= dt;
       pr.x += pr.vx * dt;
       pr.z += pr.vz * dt;
+      if (pr.kind === 'lava') {
+        // 溶岩だまり：上を通るとダメージ（ジャンプ中は平気）
+        if (pr.life <= 0) { projectiles.splice(i, 1); continue; }
+        if (Math.hypot(pr.x - p.x, pr.z - p.z) < 0.5 && p.y < 0.3) hurtPlayer();
+        continue;
+      }
+      if (pr.kind === 'root' || pr.kind === 'lob' || pr.kind === 'drill') {
+        // 予告が終わった瞬間に発動：根っこは足止め、カボチャ爆弾とドリルはダメージ
+        if (pr.life <= 0) {
+          projectiles.splice(i, 1);
+          const d = Math.hypot(pr.x - p.x, pr.z - p.z);
+          if (pr.kind === 'root') {
+            spawnParticles(pr.x, 0.2, pr.z, 12, [0.45, 0.32, 0.18], 2.4);
+            if (d < 1.1 && p.y < 0.4 && game.starTimer <= 0) {
+              game.mireT = Math.max(game.mireT, 1.8);
+              addPopup(p.x, 1.4, p.z, '🌿 根っこに捕まった！', '#86efac', 1.0);
+            }
+          } else {
+            const R = pr.kind === 'lob' ? 1.25 : 0.95;
+            spawnParticles(pr.x, 0.3, pr.z, 18, pr.kind === 'lob' ? [1, 0.55, 0.12] : [0.55, 0.4, 0.25], 3.2);
+            game.shakeAmp = Math.max(game.shakeAmp, 0.12);
+            sfx('boom');
+            if (d < R && p.y < 0.55) hurtPlayer();
+          }
+        }
+        continue;
+      }
       if (pr.kind === 'strike') {
         // 落雷：予告が終わった瞬間だけ当たる
         if (pr.life <= 0) {
@@ -4099,6 +4314,10 @@ function stepWorld(dt: number) {
           spawnParticles(pr.x, 0.3, pr.z, 16, [1.0, 0.5, 0.15], 3.0);
         }
         projectiles.splice(i, 1);
+        if (pr.kind === 'ink' && game.starTimer <= 0) {
+          game.mireT = Math.max(game.mireT, 2.2);
+          addPopup(p.x, 1.4, p.z, '🐙 墨で足が遅い！', '#c4b5fd', 0.95);
+        }
         hurtPlayer();
       }
     }
@@ -4126,7 +4345,7 @@ function stepWorld(dt: number) {
 
     for (let i = instances.length - 1; i >= 0; i--) {
       const o = instances[i];
-      if (o === p || (o as any).isSatellite || o.death) continue;
+      if (o === p || (o as any).isSatellite || o.death || (o as any).under) continue;
 
       const dx = p.x - o.x, dz = p.z - o.z;
       const dist = Math.hypot(dx, dz);
@@ -4313,7 +4532,7 @@ function stepWorld(dt: number) {
     }
     for (let j = instances.length - 1; j >= 0; j--) {
       const inst = instances[j];
-      if (!inst || inst.isPlayer || inst.isStar || inst.death || (inst as any).isSatellite || (inst as any).item || (inst as any).isTreasure || w.hitIds.has(inst.id)) continue;
+      if (!inst || inst.isPlayer || inst.isStar || inst.death || (inst as any).under || (inst as any).isSatellite || (inst as any).item || (inst as any).isTreasure || w.hitIds.has(inst.id)) continue;
       const dx = inst.x - w.x, dz = inst.z - w.z;
       const d = Math.hypot(dx, dz);
       if (d <= w.radius) {
@@ -4912,6 +5131,42 @@ function drawWorldFx(W: number, H: number, renderCam: WorldCamera, dpr: number) 
       fxCtx.restore();
       continue;
     }
+    if (pr.kind === 'lava') {
+      // 溶岩だまり（消える前に薄くなる）
+      const [mx, my] = world.project(pr.x, 0.02, pr.z, renderCam, W, H);
+      const rr = 0.5 * renderCam.ppu, a = Math.min(1, pr.life / 0.6);
+      const fl = 0.75 + 0.25 * Math.sin(performance.now() * 0.01 + pr.x * 3);
+      fxCtx.save();
+      fxCtx.fillStyle = `rgba(255,${Math.round(90 * fl)},20,${(0.55 * a).toFixed(2)})`;
+      fxCtx.beginPath(); fxCtx.ellipse(mx, my, rr, rr * sp, 0, 0, Math.PI * 2); fxCtx.fill();
+      fxCtx.fillStyle = `rgba(255,210,80,${(0.5 * a * fl).toFixed(2)})`;
+      fxCtx.beginPath(); fxCtx.ellipse(mx, my, rr * 0.5, rr * 0.5 * sp, 0, 0, Math.PI * 2); fxCtx.fill();
+      fxCtx.restore();
+      continue;
+    }
+    if (pr.kind === 'root' || pr.kind === 'lob' || pr.kind === 'drill') {
+      // 予告円：だんだん塗りつぶされる。カボチャ爆弾は放物線で飛んでくる
+      const [mx, my] = world.project(pr.x, 0.02, pr.z, renderCam, W, H);
+      const R = pr.kind === 'lob' ? 1.25 : pr.kind === 'drill' ? 0.95 : 1.1;
+      const rr = R * renderCam.ppu, t = 1 - Math.max(0, pr.life) / (pr.max ?? 1);
+      const col = pr.kind === 'root' ? '120,220,110' : pr.kind === 'lob' ? '255,120,40' : '200,150,90';
+      fxCtx.save();
+      fxCtx.strokeStyle = `rgba(${col},0.9)`;
+      fxCtx.lineWidth = 2.5 * dpr;
+      fxCtx.beginPath(); fxCtx.ellipse(mx, my, rr, rr * sp, 0, 0, Math.PI * 2); fxCtx.stroke();
+      fxCtx.fillStyle = `rgba(${col},${(0.1 + 0.3 * t).toFixed(2)})`;
+      fxCtx.beginPath(); fxCtx.ellipse(mx, my, rr * t, rr * t * sp, 0, 0, Math.PI * 2); fxCtx.fill();
+      if (pr.kind === 'lob' && pr.ox !== undefined && pr.oz !== undefined) {
+        const bx = pr.ox + (pr.x - pr.ox) * t, bz = pr.oz + (pr.z - pr.oz) * t, by = 0.5 + 4.2 * t * (1 - t);
+        const [qx, qy] = world.project(bx, by, bz, renderCam, W, H);
+        fxCtx.fillStyle = '#ff8a1f'; fxCtx.strokeStyle = '#5a2a05'; fxCtx.lineWidth = 2 * dpr;
+        fxCtx.beginPath(); fxCtx.arc(qx, qy, 0.2 * renderCam.ppu, 0, Math.PI * 2); fxCtx.fill(); fxCtx.stroke();
+        fxCtx.fillStyle = '#ffe14a';
+        fxCtx.beginPath(); fxCtx.arc(qx + 0.08 * renderCam.ppu, qy - 0.22 * renderCam.ppu, 0.06 * renderCam.ppu, 0, Math.PI * 2); fxCtx.fill();
+      }
+      fxCtx.restore();
+      continue;
+    }
     if (pr.kind === 'strike') {
       // 落雷の予告円（だんだん塗りつぶされ、最後に稲妻）
       const [mx, my] = world.project(pr.x, 0.02, pr.z, renderCam, W, H);
@@ -4944,7 +5199,7 @@ function drawWorldFx(W: number, H: number, renderCam: WorldCamera, dpr: number) 
     fxCtx.fill();
     const g = fxCtx.createRadialGradient(sx, sy, 0, sx, sy, r * 1.6);
     g.addColorStop(0, 'rgba(255,255,255,0.95)');
-    const col = pr.kind === 'snipe' ? '255,50,60' : pr.kind === 'fire' ? '255,140,30' : '230,90,255';
+    const col = pr.kind === 'snipe' ? '255,50,60' : pr.kind === 'fire' ? '255,140,30' : pr.kind === 'ink' ? '70,40,110' : '230,90,255';
     g.addColorStop(0.35, `rgba(${col},0.85)`);
     g.addColorStop(1, `rgba(${col},0)`);
     fxCtx.fillStyle = g;

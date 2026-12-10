@@ -12,6 +12,7 @@ import {
   makeSlime, makeBat, makeGolem, makeUrchin, makeEyeball, makeBomb, makeGhost, makeCrystal, makeSprout,
   makeJelly, makeImp, makeCrab, makeSnail, makeFrog, makeWisp, makeMage, makeKingSlime, makeHeart, makeMagnet,
   makeNinja, makeTurtle, makeBee, makeKnight, makePuffer, makeVoid, makeCloud, makeRoller, makeDragon, makeQueenBee, makeArchmage, makeCoin,
+  makeMagman, makePenguin, makeWindup, makeMimic, makeCactusBoxer, makeOctopus, makeStump, makeDrillMole, makePumpkin, makeDaruma,
 } from './monsters';
 
 export interface WorldAsset {
@@ -101,7 +102,8 @@ export interface WorldInstance {
   aiType?: 'chaser' | 'charger' | 'hopper' | 'boss' | 'shooter' | 'splitter'
     | 'swarm' | 'bomber' | 'healer' | 'blinker' | 'spreader' | 'elite'
     | 'tank' | 'summoner' | 'sniper' | 'orbiter' | 'mineLayer' | 'leaper' | 'wisp'
-    | 'ninja' | 'turtle' | 'bee' | 'knight' | 'puffer' | 'voidOrb' | 'cloud' | 'roller';
+    | 'ninja' | 'turtle' | 'bee' | 'knight' | 'puffer' | 'voidOrb' | 'cloud' | 'roller'
+    | 'magman' | 'penguin' | 'windup' | 'mimic' | 'cactus' | 'octopus' | 'stump' | 'mole' | 'pumpkin' | 'daruma';
   aiTimer?: number;
   /**
    * 撃破演出：ガウシアン・スタックの「層」を1枚ずつ動かして崩す（0〜1 で進む）。
@@ -1307,6 +1309,17 @@ export async function loadBuiltinWorldAssets(
     { id: 'm_void', label: 'ボイド', make: makeVoid, slices: 22, res: 40, width: 1.1 },
     { id: 'm_cloud', label: '雷雲', make: makeCloud, slices: 22, res: 40, width: 1.1 },
     { id: 'm_roller', label: 'アルマジロ', make: makeRoller, slices: 20, res: 40, width: 0.95 },
+    // ---- Gemini の設定画から起こした敵 ----
+    { id: 'm_magman', label: 'マグマン', make: makeMagman, slices: 48, res: 52, width: 1.1 },
+    { id: 'm_penguin', label: 'ペンギン兵', make: makePenguin, slices: 38, res: 52, width: 1.0 },
+    { id: 'm_windup', label: 'ゼンマイ兵', make: makeWindup, slices: 42, res: 52, width: 1.0 },
+    { id: 'm_mimic', label: 'ミミック', make: makeMimic, slices: 40, res: 52, width: 1.1 },
+    { id: 'm_cactus', label: 'サボテンボクサー', make: makeCactusBoxer, slices: 46, res: 52, width: 1.0 },
+    { id: 'm_octo', label: 'タコ砲兵', make: makeOctopus, slices: 30, res: 52, width: 1.25 },
+    { id: 'm_stump', label: 'キリカブじいさん', make: makeStump, slices: 28, res: 52, width: 1.25 },
+    { id: 'm_mole', label: 'ドリルモグラ', make: makeDrillMole, slices: 36, res: 52, width: 1.15 },
+    { id: 'm_pumpkin', label: 'カボチャ爆弾魔', make: makePumpkin, slices: 46, res: 52, width: 1.05 },
+    { id: 'm_daruma', label: 'ダルマ武者', make: makeDaruma, slices: 46, res: 52, width: 1.2 },
     { id: 'm_king', label: 'キングスライム', make: () => makeKingSlime(), slices: 24, res: 44, width: 1.35 },
     { id: 'b_king', label: '魔王スライム', make: () => makeKingSlime([0.6, 0.25, 0.85, 0.94], [0.3, 1, 0.5, 1], 40), slices: 28, res: 52, width: 1.4 },
     { id: 'b_golem', label: '溶岩ゴーレム', make: () => makeGolem([0.28, 0.2, 0.2, 1], [1, 0.5, 0.1, 1], 41), slices: 30, res: 52, width: 1.6 },
