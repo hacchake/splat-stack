@@ -1,5 +1,6 @@
-// 書き出し：スプライトシート（PNG）と連番PNG（ZIPにまとめる）
-import type { Finished } from './postprocess';
+// 書き出し：スプライトシート（PNG）・連番PNG（ZIP）・3DGS（.ply）・ボクセル（.vox）・多方向回転シート（PNG）
+import { medianCut, type Finished } from './postprocess';
+import { nearest, type RGB } from './palettes';
 import type { SplatData } from './splat';
 import type { M3, V3 } from './math';
 
@@ -61,6 +62,24 @@ export async function exportSheet(f: Finished, o: ExportOptions) {
     else ctx.drawImage(s, i * cell, 0);
   });
   download(await toBlob(c), `${o.baseName}_sheet_${imgs.length}x${cell}px.png`);
+}
+
+/** 多方向（4/8/16方向）に回転して描いた2Dスプライトシート（背景透過PNG）を保存する */
+export async function exportTurntableSheet(frames: ImageData[], baseName: string) {
+  if (!frames.length) throw new Error('書き出すフレームがありません');
+  const fw = frames[0].width, fh = frames[0].height;
+  // 横一列で MAX_CANVAS を超える場合は最大8列で折り返す
+  const cols = fw * frames.length <= MAX_CANVAS ? frames.length : Math.min(8, frames.length);
+  const rows = Math.ceil(frames.length / cols);
+  const c = document.createElement('canvas');
+  c.width = fw * cols;
+  c.height = fh * rows;
+  const ctx = c.getContext('2d')!;
+  frames.forEach((img, i) => {
+    const col = i % cols, row = Math.floor(i / cols);
+    ctx.putImageData(img, col * fw, row * fh);
+  });
+  download(await toBlob(c), `${baseName}_turntable_${frames.length}dir_${fw}x${fh}px.png`);
 }
 
 /** 連番PNG＋情報ファイルをZIPにまとめる */
@@ -132,6 +151,113 @@ function makeZip(files: { name: string; data: Uint8Array }[]): Blob {
   end.setUint32(12, cdSize, true);
   end.setUint32(16, offset, true);
   return new Blob([...parts, ...central, new Uint8Array(end.buffer)] as BlobPart[], { type: 'application/zip' });
+}
+
+// ---------- MagicaVoxel (.vox) として書き出す ----------
+/**
+ * 仕上がったスライスを MagicaVoxel v150 形式（.vox）にして保存する。
+ * 読み込み側（parseVox）と同じ軸対応（x=横, y=奥行き反転, z=下からの層）で出力する。
+ */
+export function exportVox(f: Finished, baseName: string): number {
+  const res = f.resolution;
+  const h = f.slices.length;
+  if (res > 256 || h > 256) {
+    throw new Error(`MagicaVoxel形式は1モデル最大 256×256×256 マスまでです（現在 ${res}×${res}×${h}）`);
+  }
+
+  // 使われている不透明ピクセルの色を集め、255色を超える場合はメディアンカットで255色にまとめる
+  const unique: RGB[] = [];
+  const colorToIdx = new Map<number, number>(); // RGB24 -> 1..255
+  let overflow = false;
+
+  if (f.palette && f.palette.length > 0 && f.palette.length <= 255) {
+    for (const c of f.palette) {
+      const key = (c[0] << 16) | (c[1] << 8) | c[2];
+      if (!colorToIdx.has(key) && unique.length < 255) {
+        unique.push([c[0], c[1], c[2]]);
+        colorToIdx.set(key, unique.length);
+      }
+    }
+  }
+
+  for (let z = 0; z < h && !overflow; z++) {
+    const d = f.slices[z].data;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] < 128) continue;
+      const key = (d[i] << 16) | (d[i + 1] << 8) | d[i + 2];
+      if (!colorToIdx.has(key)) {
+        if (unique.length >= 255) { overflow = true; break; }
+        unique.push([d[i], d[i + 1], d[i + 2]]);
+        colorToIdx.set(key, unique.length);
+      }
+    }
+  }
+
+  let palette = unique;
+  if (overflow) {
+    palette = medianCut(f.slices.map((s) => s.data), 255);
+    colorToIdx.clear();
+  }
+
+  const voxList: number[] = [];
+  for (let z = 0; z < h; z++) {
+    const d = f.slices[z].data;
+    for (let imgY = 0; imgY < res; imgY++) {
+      const vy = res - 1 - imgY;
+      for (let x = 0; x < res; x++) {
+        const i = (imgY * res + x) * 4;
+        if (d[i + 3] < 128) continue;
+        const r = d[i], g = d[i + 1], b = d[i + 2];
+        const key = (r << 16) | (g << 8) | b;
+        let ci = colorToIdx.get(key);
+        if (ci === undefined) {
+          ci = nearest(palette, r, g, b) + 1;
+          colorToIdx.set(key, ci);
+        }
+        voxList.push(x, vy, z, ci);
+      }
+    }
+  }
+
+  const numVoxels = voxList.length / 4;
+  if (numVoxels === 0) throw new Error('書き出せるボクセル（不透明なドット）がありません');
+
+  const sizeChunkLen = 12 + 12;
+  const xyziContentLen = 4 + numVoxels * 4;
+  const xyziChunkLen = 12 + xyziContentLen;
+  const rgbaChunkLen = 12 + 1024;
+  const childrenLen = sizeChunkLen + xyziChunkLen + rgbaChunkLen;
+  const totalLen = 8 + 12 + childrenLen;
+
+  const buf = new ArrayBuffer(totalLen);
+  const dv = new DataView(buf);
+  const u8 = new Uint8Array(buf);
+  const writeTag = (off: number, s: string) => {
+    for (let i = 0; i < 4; i++) u8[off + i] = s.charCodeAt(i);
+  };
+
+  let p = 0;
+  writeTag(p, 'VOX '); dv.setInt32(p + 4, 150, true); p += 8;
+  writeTag(p, 'MAIN'); dv.setInt32(p + 4, 0, true); dv.setInt32(p + 8, childrenLen, true); p += 12;
+  writeTag(p, 'SIZE'); dv.setInt32(p + 4, 12, true); dv.setInt32(p + 8, 0, true);
+  dv.setInt32(p + 12, res, true); dv.setInt32(p + 16, res, true); dv.setInt32(p + 20, h, true); p += sizeChunkLen;
+
+  writeTag(p, 'XYZI'); dv.setInt32(p + 4, xyziContentLen, true); dv.setInt32(p + 8, 0, true);
+  dv.setInt32(p + 12, numVoxels, true);
+  u8.set(voxList, p + 16);
+  p += xyziChunkLen;
+
+  writeTag(p, 'RGBA'); dv.setInt32(p + 4, 1024, true); dv.setInt32(p + 8, 0, true); p += 12;
+  for (let i = 0; i < Math.min(255, palette.length); i++) {
+    const c = palette[i];
+    u8[p + i * 4] = c[0];
+    u8[p + i * 4 + 1] = c[1];
+    u8[p + i * 4 + 2] = c[2];
+    u8[p + i * 4 + 3] = 255;
+  }
+
+  download(new Blob([buf], { type: 'application/octet-stream' }), `${baseName}.vox`);
+  return numVoxels;
 }
 
 // ---------- 3DGS の標準形式 .ply として書き出す ----------

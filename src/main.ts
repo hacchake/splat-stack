@@ -9,13 +9,17 @@ import { makeCube, makeTree, makeStress } from './dummy';
 import { makeHouse, makeMushroom, makeCar, makeChest, makeCactus } from './dummy2';
 import { loadSpriteFiles, spritesToGaussians, type SpriteSource, type SheetOptions } from './sprites';
 import { SliceBaker, type BakeRaw, type BakeRegion } from './baker';
-import { finish, type Finished, type OutputMode, type PixelOptions } from './postprocess';
-import { exportSheet, exportZip, exportPly, type ExportOptions } from './exporter';
+import { finish, type Finished, type OutputMode, type PaletteMode, type PixelOptions } from './postprocess';
+import { parsePaletteImage, parsePaletteText } from './palettes';
+import { exportSheet, exportZip, exportPly, exportVox, exportTurntableSheet, type ExportOptions } from './exporter';
 import { StackRenderer } from './stack';
 import { GaussianStackRenderer, buildGaussianStack } from './gstack';
 import { GpuTimer } from './gputimer';
 
 type ViewMode = '3dgs' | 'gstack' | 'stack' | 'compare' | 'split' | 'morph';
+type RecLayout = 'morph' | 'split' | 'compare';
+type DemoKind = 'cube' | 'tree' | 'house' | 'mushroom' | 'car' | 'chest' | 'cactus';
+type EditTool = 'pen' | 'erase' | 'pick';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -48,7 +52,7 @@ const state = {
   slices: 32,
   resolution: 64,
   mode: 'pixel' as OutputMode,
-  pixel: { colors: 16, alphaThreshold: 0.5, outline: false, outlineColor: [26, 20, 36], fillInside: true, palette: 'auto', dither: false } as PixelOptions,
+  pixel: { colors: 16, alphaThreshold: 0.5, outline: false, outlineColor: [26, 20, 36], fillInside: true, palette: 'auto', customPalette: null, dither: false } as PixelOptions,
   showSlices: true,
   baking: false,
   bakeCancel: false,
@@ -56,6 +60,10 @@ const state = {
   raw: null as BakeRaw | null,
   finished: null as Finished | null,
   selectedSlice: 0,
+  // ---- スライス手動ドット修正 ----
+  editTool: 'pen' as EditTool,
+  editColor: [255, 255, 255] as [number, number, number],
+  undoStack: [] as { slice: number; before: Uint8ClampedArray }[],
   // ---- フェーズ3 ----
   view: '3dgs' as ViewMode,
   // ---- フェーズ4 ----
@@ -64,7 +72,7 @@ const state = {
   /** 変身の進み具合 0（3DGS）〜1（ドット絵） */
   morph: 0,
   anim: null as null | { kind: 'morph'; start: number; dur: number; from: number; to: number }
-    | { kind: 'demo'; start: number; dur: number; yaw0: number; layout: 'morph' | 'split' },
+    | { kind: 'demo'; start: number; dur: number; yaw0: number; layout: RecLayout },
   /** ガウシアン・スタックで上方向に残す厚み（層の厚みに対する割合） */
   gThickness: 0,
   /** 低い角度ほど自動で厚くする */
@@ -102,6 +110,14 @@ try {
   throw e;
 }
 const camera = new OrbitCamera();
+
+// モバイル向け：操作パネルの開閉トグル
+const panelToggle = $<HTMLButtonElement>('panel-toggle');
+panelToggle.onclick = () => {
+  const collapsed = $('app').classList.toggle('panel-collapsed');
+  panelToggle.textContent = collapsed ? '操作パネルを開く' : '操作パネルを隠す';
+  panelToggle.setAttribute('aria-expanded', String(!collapsed));
+};
 
 // ---------------- 小物UI ----------------
 function toast(msg: string, error = false, ms = 4000) {
@@ -249,7 +265,7 @@ slider(filterBox, '不透明度の下限', 0, 0.8, 0.01, state.opacityMin, (v) =
 const isoRadiusSlider = slider(filterBox, '孤立判定の距離', 0.3, 6, 0.1, state.isoRadiusPct, (v) => `${v.toFixed(1)}%`, (v) => {
   state.isoRadiusPct = v; requestIsolation();
 });
-slider(filterBox, '近くの仲間が\nこれ未満なら除去', 0, 40, 1, state.isoMin, (v) => (v === 0 ? 'オフ' : `${v}個`), (v) => {
+const isoMinSlider = slider(filterBox, '近くの仲間が\nこれ未満なら除去', 0, 40, 1, state.isoMin, (v) => (v === 0 ? 'オフ' : `${v}個`), (v) => {
   state.isoMin = v; requestIsolation(); scheduleMask();
 });
 void isoRadiusSlider;
@@ -373,6 +389,14 @@ function maybeSort(row: number[]) {
 }
 
 // ---------------- データの差し替え ----------------
+function setSliceExportsEnabled(on: boolean) {
+  $<HTMLButtonElement>('exp-sheet').disabled = !on;
+  $<HTMLButtonElement>('exp-zip').disabled = !on;
+  $<HTMLButtonElement>('exp-vox').disabled = !on;
+  $<HTMLButtonElement>('exp-turntable').disabled = !on;
+  $<HTMLButtonElement>('open-drawer').disabled = !on;
+}
+
 function setData(d: SplatData, packed: PackedSplats, name: string) {
   try {
     renderer.setSplats(packed);
@@ -391,11 +415,10 @@ function setData(d: SplatData, packed: PackedSplats, name: string) {
   ($('crop-ground') as HTMLButtonElement).disabled = true;
   state.raw = null;
   state.finished = null;
+  state.undoStack = [];
   $('drawer').hidden = true;
   $('palette').innerHTML = '';
-  $<HTMLButtonElement>('exp-sheet').disabled = true;
-  $<HTMLButtonElement>('exp-zip').disabled = true;
-  $<HTMLButtonElement>('open-drawer').disabled = true;
+  setSliceExportsEnabled(false);
   $<HTMLButtonElement>('exp-ply').disabled = false;
   state.sprite = null;
   setView('3dgs');
@@ -413,7 +436,12 @@ function setData(d: SplatData, packed: PackedSplats, name: string) {
 }
 
 function resetCamera() {
-  camera.target = [0, 0, 0];
+  if (state.view !== '3dgs' && state.raw) {
+    const r = state.raw.region;
+    camera.target = [r.originX + r.width / 2, (r.y0 + r.y1) / 2, r.originZ + r.width / 2];
+  } else {
+    camera.target = [0, 0, 0];
+  }
   camera.distance = state.stats.size * 3.2;
   camera.yaw = 0.7;
   camera.pitch = 0.4;
@@ -463,6 +491,10 @@ window.addEventListener('drop', (e) => {
   $('drop').hidden = true;
   const files = Array.from(e.dataTransfer?.files ?? []);
   if (!files.length) return;
+  if (files.length === 1 && /\.(hex|pal)$/i.test(files[0].name)) {
+    void loadCustomPaletteFile(files[0]);
+    return;
+  }
   if (files.every((f) => /\.(png|zip|vox)$/i.test(f.name))) importSprites(files);
   else loadFile(files[0]);
 });
@@ -506,16 +538,23 @@ $('pick-ground').onclick = () => {
 };
 $('pick-cancel').onclick = () => setPicking(false);
 
-function levelAt(px: number, py: number) {
+function levelAt(px: number, py: number, silent = false): boolean {
   const d = state.data!;
   const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (w <= 0 || h <= 0) return false;
   const eye = camera.eye();
   const dir = camera.rayDir(px, py, w, h);
   const tol = 8 / camera.focal(h); // 8ピクセル以内
   const P = pickPoint(d, state.mask, state.R, state.stats.center, eye, dir, tol);
-  if (!P) { toast('そこにはガウシアンが見つかりませんでした。地面の上をクリックしてください。', true); return; }
+  if (!P) {
+    if (!silent) toast('そこにはガウシアンが見つかりませんでした。地面の上をクリックしてください。', true);
+    return false;
+  }
   const fit = fitPlane(d, state.mask, state.R, state.stats.center, P, state.stats.size * 0.12);
-  if (!fit) { toast('周りのガウシアンが少なすぎて平面を推定できませんでした。別の場所を試してください。', true); return; }
+  if (!fit) {
+    if (!silent) toast('周りのガウシアンが少なすぎて平面を推定できませんでした。別の場所を試してください。', true);
+    return false;
+  }
   let n = normalize(fit.normal);
   if (dot(n, sub(eye, P)) < 0) n = [-n[0], -n[1], -n[2]]; // カメラ側を「上」にする
   const D = rotationBetween(n, [0, 1, 0]);
@@ -525,32 +564,104 @@ function levelAt(px: number, py: number) {
   state.groundY = Pn[1];
   ($('crop-ground') as HTMLButtonElement).disabled = false;
   setPicking(false);
-  toast(`水平を合わせました（${fit.used.toLocaleString()}個のガウシアンから推定）。地面を消したいときは「地面より上だけ残す」を押してください。`, false, 7000);
+  if (!silent) toast(`水平を合わせました（${fit.used.toLocaleString()}個のガウシアンから推定）。地面を消したいときは「地面より上だけ残す」を押してください。`, false, 7000);
+  return true;
 }
 
-// ---------------- マウス操作 ----------------
-let drag: { x: number; y: number; sx: number; sy: number; button: number; shift: boolean } | null = null;
+// ---------------- マウス・マルチタッチ操作 ----------------
+interface PointerPos { x: number; y: number }
+const pointers = new Map<number, PointerPos>();
+let drag: { x: number; y: number; sx: number; sy: number; button: number; shift: boolean; multi: boolean } | null = null;
+let pinch: { dist: number; cx: number; cy: number } | null = null;
+
+function getTwoPointers(): [PointerPos, PointerPos] | null {
+  if (pointers.size < 2) return null;
+  const it = pointers.values();
+  const a = it.next().value;
+  const b = it.next().value;
+  if (!a || !b) return null;
+  return [a, b];
+}
+
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
-  drag = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, button: e.button, shift: e.shiftKey };
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 1) {
+    drag = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, button: e.button, shift: e.shiftKey, multi: false };
+    pinch = null;
+  } else if (pointers.size === 2) {
+    if (drag) drag.multi = true;
+    const pair = getTwoPointers();
+    if (pair) {
+      const [p1, p2] = pair;
+      pinch = {
+        dist: Math.hypot(p2.x - p1.x, p2.y - p1.y),
+        cx: (p1.x + p2.x) / 2,
+        cy: (p1.y + p2.y) / 2,
+      };
+    }
+  }
 });
 canvas.addEventListener('pointermove', (e) => {
-  if (!drag) return;
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (pointers.size >= 2) {
+    const pair = getTwoPointers();
+    if (!pair) return;
+    const [p1, p2] = pair;
+    const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    const cx = (p1.x + p2.x) / 2;
+    const cy = (p1.y + p2.y) / 2;
+    if (pinch) {
+      if (dist > 1 && pinch.dist > 1) {
+        const minDist = Math.max(1e-4, state.stats.size * 0.25);
+        const maxDist = Math.max(10, state.stats.size * 30);
+        camera.distance = Math.max(minDist, Math.min(maxDist, camera.distance * (pinch.dist / dist)));
+      }
+      if (state.view === '3dgs') {
+        camera.pan(cx - pinch.cx, cy - pinch.cy, canvas.clientHeight);
+      }
+    }
+    pinch = { dist, cx, cy };
+    return;
+  }
+
+  if (!drag || drag.multi) return;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   drag.x = e.clientX; drag.y = e.clientY;
-  if (drag.button === 2 || drag.button === 1 || drag.shift) camera.pan(dx, dy, canvas.clientHeight);
-  else camera.orbit(dx, dy);
-});
-canvas.addEventListener('pointerup', (e) => {
-  if (drag && state.picking && drag.button === 0 && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 5) {
-    const r = canvas.getBoundingClientRect();
-    levelAt(e.clientX - r.left, e.clientY - r.top);
+  if (drag.button === 2 || drag.button === 1 || drag.shift) {
+    if (state.view === '3dgs') camera.pan(dx, dy, canvas.clientHeight);
+  } else {
+    camera.orbit(dx, dy);
   }
-  drag = null;
 });
+
+function endPointer(e: PointerEvent, isCancel: boolean) {
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinch = null;
+  if (pointers.size === 0) {
+    if (!isCancel && drag && !drag.multi && state.picking && drag.button === 0 && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 8) {
+      const r = canvas.getBoundingClientRect();
+      levelAt(e.clientX - r.left, e.clientY - r.top);
+    }
+    drag = null;
+  }
+}
+canvas.addEventListener('pointerup', (e) => endPointer(e, false));
+canvas.addEventListener('pointercancel', (e) => endPointer(e, true));
 canvas.addEventListener('wheel', (e) => { e.preventDefault(); camera.zoom(e.deltaY); }, { passive: false });
-window.addEventListener('keydown', (e) => { if (e.key === 'Escape') setPicking(false); });
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') setPicking(false);
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !$('drawer').hidden) {
+    const tag = (document.activeElement as HTMLElement | null)?.tagName;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+      e.preventDefault();
+      undoSliceEdit();
+    }
+  }
+});
 
 // ---------------- 補助線 ----------------
 function boxLines(): Float32Array {
@@ -570,7 +681,6 @@ function gridLines(): Float32Array {
   return new Float32Array(out);
 }
 function upArrow(): Float32Array {
-  // 「上方向」を示す矢印（クロップボックスの中心から上へ）
   const c = [(state.cropMin[0] + state.cropMax[0]) / 2, state.cropMin[1], (state.cropMin[2] + state.cropMax[2]) / 2];
   const L = state.stats.size * 0.6, a = L * 0.15;
   return new Float32Array([
@@ -588,7 +698,7 @@ const slicesSlider = slider(bakeBox, '枚数', 8, 128, 1, state.slices, (v) => `
 $<HTMLSelectElement>('bake-res').onchange = (e) => { state.resolution = parseInt((e.target as HTMLSelectElement).value, 10); updateBakeStatus(); };
 
 const pixelBox = $('pixel-sliders');
-const colorsSlider = slider(pixelBox, '色数', 4, 32, 1, state.pixel.colors, (v) => `${v}色`, (v) => { state.pixel.colors = v; scheduleRefinish(); });
+const colorsSlider = slider(pixelBox, '色数', 4, 64, 1, state.pixel.colors, (v) => `${v}色`, (v) => { state.pixel.colors = v; scheduleRefinish(); });
 slider(pixelBox, 'アルファの\nしきい値', 0.05, 0.95, 0.05, state.pixel.alphaThreshold, (v) => v.toFixed(2), (v) => {
   state.pixel.alphaThreshold = v; scheduleRefinish();
 });
@@ -610,6 +720,30 @@ $('bake-mode').querySelectorAll('button').forEach((b) => {
   });
 });
 $<HTMLInputElement>('show-slices').onchange = (e) => { state.showSlices = (e.target as HTMLInputElement).checked; };
+
+// ---- カスタムパレット読み込み ----
+async function loadCustomPaletteFile(file: File) {
+  try {
+    const pal = /\.png$/i.test(file.name)
+      ? await parsePaletteImage(file)
+      : parsePaletteText(await file.text());
+    state.pixel.customPalette = pal;
+    state.pixel.palette = 'custom';
+    $<HTMLSelectElement>('palette-mode').value = 'custom';
+    $('custom-palette-wrap').hidden = false;
+    $('custom-palette-info').textContent = `${file.name}（${pal.length}色）`;
+    if (state.mode !== 'pixel') ($('bake-mode').querySelector('[data-mode=pixel]') as HTMLButtonElement).click();
+    else scheduleRefinish();
+    toast(`カスタムパレット「${file.name}」（${pal.length}色）を読み込みました`);
+  } catch (e) {
+    toast((e as Error).message, true, 8000);
+  }
+}
+$<HTMLInputElement>('palette-file').addEventListener('change', (e) => {
+  const f = (e.target as HTMLInputElement).files?.[0];
+  (e.target as HTMLInputElement).value = '';
+  if (f) void loadCustomPaletteFile(f);
+});
 
 /** 焼き込む範囲：X-Zは表示中のものが収まる正方形、Yは表示中のものの上端〜下端 */
 function bakeRegion(): BakeRegion | null {
@@ -640,7 +774,7 @@ function updateBakeStatus() {
 function buildSliceOrder(region: BakeRegion, N: number): { order: Uint32Array; starts: Uint32Array } {
   const d = state.data!;
   const P = d.positions, R = state.R, c = state.stats.center, mask = state.mask;
-  const FINE = 2048; // 1層をさらに細かく分けて、層の中でも下→上の順に並べる
+  const FINE = 2048;
   const B = N * FINE;
   const keys = new Int32Array(d.count).fill(-1);
   const counts = new Uint32Array(B + 1);
@@ -666,7 +800,6 @@ function buildSliceOrder(region: BakeRegion, N: number): { order: Uint32Array; s
 
 async function bake() {
   if (!state.data || state.baking) return;
-  // 直前のスライダー操作がまだ反映されていなければ、先に反映する
   if (maskScheduled) { maskScheduled = false; recomputeMask(); }
   const region = bakeRegion();
   if (!region) { toast('焼き込むガウシアンがありません。クロップやフィルタを見直してください。', true); return; }
@@ -685,7 +818,6 @@ async function bake() {
       slices: state.slices, resolution: state.resolution, order, starts,
     }, (p) => progress(`${state.slices}枚のスライスを焼き込み中`, p), () => state.bakeCancel);
     if (!raw) { toast('焼き込みを中止しました'); return; }
-    // ガウシアン・スタック（ピクセル化しない版）も同じ振り分けから作る
     const gs = await buildGaussianStack(state.data!, state.R, state.stats.center as [number, number, number], region,
       order, starts, state.slices, (p) => progress('ガウシアン・スタックを作成中', p));
     gstack.set(gs);
@@ -694,7 +826,6 @@ async function bake() {
     state.selectedSlice = Math.floor(state.slices / 2);
     refinish();
     setTabsEnabled(true);
-    // 3DGS表示の注視点を焼き込み範囲の中心に合わせ、スタック表示と位置をそろえる
     camera.target = [region.originX + region.width / 2, (region.y0 + region.y1) / 2, region.originZ + region.width / 2];
     setView('compare');
     toast(`${state.slices}枚 × ${state.resolution}px を焼き込みました（${((performance.now() - t0) / 1000).toFixed(1)}秒）`);
@@ -715,9 +846,22 @@ function scheduleRefinish() {
   clearTimeout(refinishTimer);
   refinishTimer = window.setTimeout(refinish, 60);
 }
+function rgbToHex(c: [number, number, number]): string {
+  return '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
+}
+function setEditColor(c: [number, number, number]) {
+  state.editColor = [c[0], c[1], c[2]];
+  $<HTMLInputElement>('edit-color').value = rgbToHex(c);
+}
+function setEditTool(tool: EditTool) {
+  state.editTool = tool;
+  $('edit-tools').querySelectorAll('button').forEach((b) => b.classList.toggle('on', (b as HTMLElement).dataset.tool === tool));
+}
+
 function refinish() {
   if (!state.raw) return;
   state.finished = finish(state.raw, state.mode, state.pixel);
+  state.undoStack = [];
   const pal = $('palette');
   pal.innerHTML = '';
   for (const c of state.finished.palette ?? []) {
@@ -725,32 +869,32 @@ function refinish() {
     s.style.background = `rgb(${c[0]},${c[1]},${c[2]})`;
     pal.append(s);
   }
-  $<HTMLButtonElement>('exp-sheet').disabled = false;
-  $<HTMLButtonElement>('exp-zip').disabled = false;
-  $<HTMLButtonElement>('open-drawer').disabled = false;
+  if (state.finished.palette?.length) setEditColor(state.finished.palette[0]);
+  setSliceExportsEnabled(true);
   stack.setSlices(state.finished, state.mode === 'soft');
   ($('view-tabs').querySelector('[data-view=stack]') as HTMLButtonElement).textContent = state.mode === 'pixel' ? 'ドット絵スタック' : 'ソフトスタック';
   renderDrawer();
 }
 $('open-drawer').onclick = openDrawer;
 
-// ---- 焼き込み結果の一覧 ----
+// ---- 焼き込み結果の一覧 ＆ スライス手動ドット修正 ----
 function openDrawer() { $('drawer').hidden = false; renderDrawer(); }
 $('drawer-close').onclick = () => ($('drawer').hidden = true);
 $<HTMLInputElement>('drawer-bg').onchange = () => renderDrawer();
-function paint(canvas: HTMLCanvasElement, img: ImageData) {
-  canvas.width = img.width; canvas.height = img.height;
-  canvas.getContext('2d')!.putImageData(img, 0, 0);
-  canvas.classList.toggle('checker', $<HTMLInputElement>('drawer-bg').checked);
+
+function paint(c: HTMLCanvasElement, img: ImageData) {
+  c.width = img.width; c.height = img.height;
+  c.getContext('2d')!.putImageData(img, 0, 0);
+  c.classList.toggle('checker', $<HTMLInputElement>('drawer-bg').checked);
 }
+
 function renderDrawer() {
   const f = state.finished;
   if (!f || $('drawer').hidden) return;
-  $('drawer-title').textContent = `焼き込み結果：${f.slices.length}枚 × ${f.resolution}px（${state.mode === 'pixel' ? 'ドット絵' : 'ソフト'}）　左上が一番上の層`;
+  $('drawer-title').textContent = `焼き込み結果：${f.slices.length}枚 × ${f.resolution}px`;
   const thumbs = $('thumbs');
   thumbs.innerHTML = '';
-  state.selectedSlice = Math.min(state.selectedSlice, f.slices.length - 1);
-  // 上の層から順に並べる（見下ろしたときの感覚に合わせる）
+  state.selectedSlice = Math.max(0, Math.min(state.selectedSlice, f.slices.length - 1));
   for (let k = f.slices.length - 1; k >= 0; k--) {
     const t = document.createElement('div');
     t.className = 'thumb' + (k === state.selectedSlice ? ' sel' : '');
@@ -762,8 +906,136 @@ function renderDrawer() {
     t.onclick = () => { state.selectedSlice = k; renderDrawer(); };
     thumbs.append(t);
   }
+  const dpal = $('drawer-palette');
+  dpal.innerHTML = '';
+  for (const c of f.palette ?? []) {
+    const s = document.createElement('span');
+    s.style.background = `rgb(${c[0]},${c[1]},${c[2]})`;
+    s.onclick = () => { setEditColor(c); setEditTool('pen'); };
+    dpal.append(s);
+  }
   paint($<HTMLCanvasElement>('big-slice'), f.slices[state.selectedSlice]);
-  $('big-label').textContent = `層 #${state.selectedSlice}（0 = 一番下）`;
+  $('big-label').textContent = `層 #${state.selectedSlice} / ${f.slices.length - 1}`;
+  $<HTMLButtonElement>('slice-prev').disabled = state.selectedSlice <= 0;
+  $<HTMLButtonElement>('slice-next').disabled = state.selectedSlice >= f.slices.length - 1;
+  $<HTMLButtonElement>('edit-undo').disabled = state.undoStack.length === 0;
+}
+
+$('edit-tools').querySelectorAll('button').forEach((b) => {
+  b.addEventListener('click', () => setEditTool((b as HTMLElement).dataset.tool as EditTool));
+});
+$<HTMLInputElement>('edit-color').oninput = (e) => {
+  const h = (e.target as HTMLInputElement).value;
+  state.editColor = [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  if (state.editTool === 'erase') setEditTool('pen');
+};
+$('slice-prev').onclick = () => { if (state.selectedSlice > 0) { state.selectedSlice--; renderDrawer(); } };
+$('slice-next').onclick = () => {
+  if (state.finished && state.selectedSlice < state.finished.slices.length - 1) { state.selectedSlice++; renderDrawer(); }
+};
+
+function undoSliceEdit() {
+  const f = state.finished;
+  const last = state.undoStack.pop();
+  if (!f || !last) return;
+  f.slices[last.slice].data.set(last.before);
+  state.selectedSlice = last.slice;
+  stack.setSlices(f, state.mode === 'soft');
+  renderDrawer();
+}
+$('edit-undo').onclick = undoSliceEdit;
+
+{
+  const big = $<HTMLCanvasElement>('big-slice');
+  let drawing: { erase: boolean; lx: number; ly: number } | null = null;
+
+  const pixelAt = (e: PointerEvent): [number, number] | null => {
+    const f = state.finished;
+    if (!f) return null;
+    const r = big.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    const x = Math.floor(((e.clientX - r.left) / r.width) * f.resolution);
+    const y = Math.floor(((e.clientY - r.top) / r.height) * f.resolution);
+    if (x < 0 || y < 0 || x >= f.resolution || y >= f.resolution) return null;
+    return [x, y];
+  };
+
+  const plotDot = (img: ImageData, x: number, y: number, erase: boolean) => {
+    const i = (y * img.width + x) * 4;
+    if (erase) {
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = img.data[i + 3] = 0;
+    } else {
+      img.data[i] = state.editColor[0];
+      img.data[i + 1] = state.editColor[1];
+      img.data[i + 2] = state.editColor[2];
+      img.data[i + 3] = 255;
+    }
+  };
+
+  const plotLine = (img: ImageData, x0: number, y0: number, x1: number, y1: number, erase: boolean) => {
+    let dx = Math.abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+    let dy = -Math.abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+    let err = dx + dy;
+    for (;;) {
+      plotDot(img, x0, y0, erase);
+      if (x0 === x1 && y0 === y1) break;
+      const e2 = 2 * err;
+      if (e2 >= dy) { err += dy; x0 += sx; }
+      if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+  };
+
+  const syncEditedSlice = () => {
+    const f = state.finished;
+    if (!f) return;
+    const img = f.slices[state.selectedSlice];
+    paint(big, img);
+    const thumbIdx = f.slices.length - 1 - state.selectedSlice;
+    const thumbCanvas = $('thumbs').children[thumbIdx]?.querySelector('canvas') as HTMLCanvasElement | undefined;
+    if (thumbCanvas) paint(thumbCanvas, img);
+    stack.setSlices(f, state.mode === 'soft');
+    $<HTMLButtonElement>('edit-undo').disabled = state.undoStack.length === 0;
+  };
+
+  big.addEventListener('contextmenu', (e) => e.preventDefault());
+  big.addEventListener('pointerdown', (e) => {
+    const f = state.finished;
+    const pt = pixelAt(e);
+    if (!f || !pt) return;
+    const [x, y] = pt;
+    const img = f.slices[state.selectedSlice];
+    if (state.editTool === 'pick' && e.button === 0) {
+      const i = (y * img.width + x) * 4;
+      if (img.data[i + 3] === 0) { toast('透明なマスです'); return; }
+      setEditColor([img.data[i], img.data[i + 1], img.data[i + 2]]);
+      setEditTool('pen');
+      toast(`色をスポイトしました（${rgbToHex(state.editColor)}）`);
+      return;
+    }
+    big.setPointerCapture(e.pointerId);
+    const erase = e.button === 2 || state.editTool === 'erase';
+    state.undoStack.push({ slice: state.selectedSlice, before: new Uint8ClampedArray(img.data) });
+    if (state.undoStack.length > 30) state.undoStack.shift();
+    drawing = { erase, lx: x, ly: y };
+    plotDot(img, x, y, erase);
+    syncEditedSlice();
+  });
+
+  big.addEventListener('pointermove', (e) => {
+    if (!drawing || !state.finished) return;
+    const pt = pixelAt(e);
+    if (!pt) return;
+    const [x, y] = pt;
+    if (x === drawing.lx && y === drawing.ly) return;
+    const img = state.finished.slices[state.selectedSlice];
+    plotLine(img, drawing.lx, drawing.ly, x, y, drawing.erase);
+    drawing.lx = x; drawing.ly = y;
+    syncEditedSlice();
+  });
+
+  const stopDraw = () => { drawing = null; };
+  big.addEventListener('pointerup', stopDraw);
+  big.addEventListener('pointercancel', stopDraw);
 }
 
 // ---- 書き出し ----
@@ -780,6 +1052,35 @@ $('exp-sheet').onclick = async () => {
   if (!state.finished) return;
   try { await exportSheet(state.finished, exportOptions()); toast('スプライトシートを保存しました（ダウンロードフォルダ）'); }
   catch (e) { toast((e as Error).message, true, 8000); }
+};
+$('exp-vox').onclick = () => {
+  if (!state.finished) return;
+  try {
+    const n = exportVox(state.finished, exportOptions().baseName);
+    toast(`MagicaVoxel（.vox）を保存しました（${n.toLocaleString()}ボクセル、ダウンロードフォルダ）`);
+  } catch (e) { toast((e as Error).message, true, 8000); }
+};
+$('exp-turntable').onclick = async () => {
+  if (!state.finished || !state.raw) return;
+  try {
+    const dirs = parseInt($<HTMLSelectElement>('exp-dirs').value, 10);
+    const o = exportOptions();
+    const g = stackGeometry(canvas.height || 720);
+    const sub = state.stackSub > 0 ? state.stackSub : Math.max(1, Math.min(16, Math.ceil(g.layerPx * Math.cos(g.pitch) * o.scale)));
+    const frames = stack.renderTurntableFrames({
+      dirs,
+      yaw0: camera.yaw,
+      pitch: g.pitch,
+      layerPx: g.layerPx,
+      sub,
+      scale: o.scale,
+      shade: state.shade,
+      outline: viewOutlineColor(),
+      shadow: state.shadowStrength > 0 ? { strength: state.shadowStrength, azimuth: state.lightAzimuth, elevation: state.lightElevation } : null,
+    });
+    await exportTurntableSheet(frames, o.baseName);
+    toast(`${dirs}方向の回転スプライトシート（背景透過PNG）を保存しました`);
+  } catch (e) { toast((e as Error).message, true, 8000); }
 };
 $('exp-ply').onclick = () => {
   if (!state.data) return;
@@ -799,6 +1100,23 @@ $('exp-zip').onclick = async () => {
       mode: state.mode,
       layerHeight: (r.y1 - r.y0) / state.finished.slices.length,
       unitsPerPixel: r.width / state.finished.resolution,
+      settings: {
+        eulerDeg: [...state.euler],
+        cropMin: [...state.cropMin],
+        cropMax: [...state.cropMax],
+        opacityMin: state.opacityMin,
+        isoRadiusPct: state.isoRadiusPct,
+        isoMin: state.isoMin,
+        pixel: {
+          colors: state.pixel.colors,
+          alphaThreshold: state.pixel.alphaThreshold,
+          palette: state.pixel.palette,
+          dither: state.pixel.dither,
+          fillInside: state.pixel.fillInside,
+          sliceOutline: state.pixel.outline,
+          viewOutline: state.viewOutline,
+        },
+      },
     });
     toast('連番PNGのZIPを保存しました（ダウンロードフォルダ）');
   } catch (e) { toast((e as Error).message, true, 8000); }
@@ -822,7 +1140,6 @@ slider($('gstack-shadow-sliders'), '影のぼかし', 0, 0.4, 0.01, state.gShado
 $<HTMLInputElement>('g-keep-height').onchange = (e) => { state.gKeepHeight = (e.target as HTMLInputElement).checked; };
 $<HTMLInputElement>('g-auto-thick').onchange = (e) => { state.gAutoThick = (e.target as HTMLInputElement).checked; };
 
-/** ガウシアン・スタックの厚み：低い角度ほど層のすき間が見えやすいので、自動で厚くする */
 function gstackShadow() {
   return state.shadowStrength > 0
     ? { strength: state.shadowStrength, azimuth: state.lightAzimuth, elevation: state.lightElevation, softness: state.gShadowSoft }
@@ -830,7 +1147,6 @@ function gstackShadow() {
 }
 
 function gstackThickness(pitch: number): number {
-  // 層の中の高さを保つときは層のすき間が小さいので、足す厚みも少なくてよい（そのぶん軽くなる）
   const auto = Math.cos(pitch) * (state.gKeepHeight ? 0.4 : 1);
   return state.gAutoThick ? Math.max(state.gThickness, auto) : state.gThickness;
 }
@@ -838,6 +1154,10 @@ function gstackThickness(pitch: number): number {
 function setView(v: ViewMode) {
   if (v !== '3dgs' && !(stack.ready && state.finished && gstack.ready)) return;
   state.view = v;
+  if (v !== '3dgs' && state.raw) {
+    const r = state.raw.region;
+    camera.target = [r.originX + r.width / 2, (r.y0 + r.y1) / 2, r.originZ + r.width / 2];
+  }
   $('view-tabs').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
   if (v !== '3dgs') { $('drawer').hidden = true; setPicking(false); }
   $('panel-labels').innerHTML = '';
@@ -856,13 +1176,11 @@ slider(stackBox, '光の高さ', 15, 85, 1, state.lightElevation, (v) => `${v}°
 $<HTMLInputElement>('auto-rotate').onchange = (e) => { state.autoRotate = (e.target as HTMLInputElement).checked; };
 $<HTMLSelectElement>('stack-sub').onchange = (e) => { state.stackSub = parseInt((e.target as HTMLSelectElement).value, 10); };
 
-/** スタック系の表示（3DGS単独以外）では、俯角を下限より下げない。スプライトスタッキングは斜め上から見る技法なので */
 function clampPitch() {
   if (state.view === '3dgs') return;
   camera.pitch = Math.max(camera.pitch, state.minPitchDeg * Math.PI / 180);
 }
 
-/** スタック表示用の値：3DGS表示と同じ大きさに見えるよう、カメラの距離から倍率を決める */
 function stackGeometry(canvasH: number) {
   const r = state.raw!.region;
   const res = state.raw!.resolution;
@@ -871,13 +1189,11 @@ function stackGeometry(canvasH: number) {
   const ppu = camera.focal(canvasH) / camera.distance * unitsPerPixel;
   const layerPx = layerH / unitsPerPixel * state.heightMul;
   const pitch = Math.max(Math.max(3, state.minPitchDeg) * Math.PI / 180, camera.pitch);
-  // 自動：隣の層との画面上の隙間（px）ぶん描き足して、すき間をなくす
   const gapPx = layerPx * Math.cos(pitch) * ppu;
   const sub = state.stackSub > 0 ? state.stackSub : Math.max(1, Math.min(16, Math.ceil(gapPx)));
   return { ppu, layerPx, pitch, sub };
 }
 
-/** 3D表示に重ねる輪切りの位置（各層の境目の四角） */
 function sliceLines(): Float32Array | null {
   const r = bakeRegion();
   if (!r) return null;
@@ -892,12 +1208,6 @@ function sliceLines(): Float32Array | null {
 
 // ================= フェーズ4：デモ映えする機能 =================
 
-// ---- 変身演出 ----
-/**
- * 変身の1コマ：下から kf 層ぶんがドット絵に変わり、それより上はまだガウシアンのまま。
- * まだ変わっていない部分は「厚みを残したガウシアン・スタック」で描くので、元の3DGSとほぼ同じ見た目で、
- * ドット絵と同じ正射影で描けるため、境目がずれない。
- */
 function drawMorph(rect: Rect, canvasH: number, g: ReturnType<typeof stackGeometry>): PanelStats {
   const N = stack.sliceCount;
   const kf = Math.max(0, Math.min(1, state.morph)) * N;
@@ -912,14 +1222,11 @@ function drawMorph(rect: Rect, canvasH: number, g: ReturnType<typeof stackGeomet
     heightMul: state.heightMul, thickness: Math.max(state.gThickness, 1), shade: 0, background: state.background,
     fromLayer: k, clear: false, shadow: gstackShadow(), keepHeight: state.gKeepHeight,
   };
-  // 1) ドット絵になった層（いま変わったばかりの層は白く光る）。背景を塗った直後に、まだガウシアンの部分の影を落とす
   stack.render({
     ...base, layers: k, flashLayer: k - 1, flash: k > 0 && k < N ? 0.85 * (1 - (kf - k)) : 0,
     beforeDraw: k < N ? () => gstack.drawShadow(gParams) : undefined,
   });
-  // 2) まだガウシアンのままの層（影はもう描いたので描かない）
   if (k < N) gstack.render({ ...gParams, shadow: null });
-  // 3) スキャン線
   if (kf > 0 && kf < N) stack.drawRing(base, kf, [0.45, 0.9, 1, 0.9]);
   return {
     title: '変身',
@@ -933,9 +1240,8 @@ function viewOutlineColor(): [number, number, number] | null {
 }
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
-/** 録画・デモの台本：3DGSで回る → 変身 → ドット絵で回る → 逆変身 → 3DGSに戻る（ちょうど1回転で元に戻る） */
 function demoMorphAt(t: number, D: number): number {
-  const T = Math.min(3, D * 0.25); // 変身にかける秒数
+  const T = Math.min(3, D * 0.25);
   const R = D - 2 * T;
   const a = R * 0.15, c = R * 0.6;
   if (t < a) return 0;
@@ -945,7 +1251,6 @@ function demoMorphAt(t: number, D: number): number {
   return 0;
 }
 
-/** 毎フレームのアニメーション更新。動かしていれば true */
 function stepAnimation(now: number): boolean {
   const a = state.anim;
   if (!a) return false;
@@ -955,14 +1260,13 @@ function stepAnimation(now: number): boolean {
     state.morph = a.from + (a.to - a.from) * smooth(u);
     morphSlider.set(state.morph);
     if (u >= 1) state.anim = null;
-    return false; // 変身中もふつうの自動回転は続ける
+    return false;
   }
-  // デモ／録画：ちょうど1回転して、最初と同じ絵で終わる（継ぎ目なくループする）
   if (t >= a.dur) {
     camera.yaw = a.yaw0;
     state.morph = 0;
     if (rec.active) stopRecording();
-    else state.anim = { ...a, start: now }; // デモ再生はくり返す
+    else state.anim = { ...a, start: now };
     return true;
   }
   camera.yaw = a.yaw0 + (Math.PI * 2 * t) / a.dur * Math.sign(state.rotateSpeed || 1);
@@ -985,19 +1289,20 @@ const rec = {
   duration: 12,
   mime: '',
   captions: true,
-  layout: 'morph' as 'morph' | 'split',
+  layout: 'morph' as RecLayout,
   recorder: null as MediaRecorder | null,
   track: null as CanvasCaptureMediaStreamTrack | null,
-  /** true の間だけコマを動画に送る */
   rolling: false,
-  /** 1コマずつ書き出し中 */
   offline: false,
   cancel: false,
   chunks: [] as Blob[],
   comp: document.createElement('canvas'),
 };
 
-/** 使える動画形式（MP4を優先、なければWebM） */
+function viewForRecLayout(layout: RecLayout): ViewMode {
+  return layout === 'morph' ? 'morph' : layout === 'compare' ? 'compare' : 'split';
+}
+
 function pickMime(): string {
   const list = ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1.4d0028', 'video/mp4;codecs=avc1.42E01E', 'video/mp4;codecs=avc1', 'video/mp4',
     'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
@@ -1005,17 +1310,15 @@ function pickMime(): string {
   return list.find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
 }
 
-/** 保存するファイル名のもと（使えない文字を _ にする） */
 function fileBaseName(): string {
   return (state.name || 'splat').replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|\s]+/g, '_').replace(/^テスト：/, 'test_');
 }
 
-// ---- 1コマずつ書き出す録画（WebCodecs で H.264 にして MP4 に詰める）----
 const REC_FPS = 60;
 
 async function pickAvcCodec(w: number, h: number): Promise<string | null> {
   if (typeof VideoEncoder === 'undefined') return null;
-  for (const codec of ['avc1.640033', 'avc1.640032', 'avc1.4d0033', 'avc1.4d0032', 'avc1.42e033', 'avc1.42e032']) {
+  for (const codec of ['avc1.640033', 'avc1.640032', 'avc1.64002a', 'avc1.4d0033', 'avc1.4d0032', 'avc1.4d002a', 'avc1.42e033', 'avc1.42e032']) {
     try {
       const r = await VideoEncoder.isConfigSupported({ codec, width: w, height: h, bitrate: 12_000_000, framerate: REC_FPS });
       if (r.supported) return codec;
@@ -1028,15 +1331,15 @@ async function recordVideo() {
   if (!state.finished) { toast('先に「焼き込む」を押してください', true); return; }
   const [w, h] = $<HTMLSelectElement>('rec-size').value.split('x').map(Number);
   const codec = await pickAvcCodec(w, h);
-  if (!codec) { startRecording(); return; } // 対応していなければ、リアルタイム録画（WebM など）にする
+  if (!codec) { startRecording(); return; }
   const { Muxer, ArrayBufferTarget } = await import('mp4-muxer');
 
   rec.width = w; rec.height = h; rec.mime = 'video/mp4';
   rec.duration = state.recDuration;
-  rec.layout = $<HTMLSelectElement>('rec-layout').value as 'morph' | 'split';
+  rec.layout = $<HTMLSelectElement>('rec-layout').value as RecLayout;
   rec.captions = $<HTMLInputElement>('rec-captions').checked;
   rec.comp.width = w; rec.comp.height = h;
-  setView(rec.layout === 'morph' ? 'morph' : 'split');
+  setView(viewForRecLayout(rec.layout));
   setPicking(false);
   rec.active = true;
   rec.offline = true;
@@ -1062,12 +1365,10 @@ async function recordVideo() {
       if (rec.cancel) throw new Error('cancel');
       if (encodeError) throw encodeError;
       const t = i / REC_FPS;
-      // 台本どおりの角度と変身の進み具合（最後のコマの次が、ちょうど最初のコマになる）
       camera.yaw = savedYaw + (Math.PI * 2 * t) / rec.duration * Math.sign(state.rotateSpeed || 1);
       state.morph = rec.layout === 'morph' ? demoMorphAt(t, rec.duration) : 0;
       clampPitch();
       const layout = layoutFor(state.view, w, h);
-      // 左右比較では、元の3DGSをこの角度で並べ替えてから描く
       if (layout.some((l) => l.panel === '3dgs')) {
         const vm = mul4(camera.view(), modelMatrix(state.R, state.stats.center));
         await sortNow([vm[2], vm[6], vm[10], vm[14]]);
@@ -1110,7 +1411,6 @@ async function recordVideo() {
   }
 }
 
-/** リアルタイム録画（WebCodecs が使えないブラウザ用の予備） */
 function startRecording() {
   if (!state.finished || rec.active) { if (!state.finished) toast('先に「焼き込む」を押してください', true); return; }
   const mime = pickMime();
@@ -1118,13 +1418,12 @@ function startRecording() {
   const [w, h] = $<HTMLSelectElement>('rec-size').value.split('x').map(Number);
   rec.width = w; rec.height = h; rec.mime = mime;
   rec.duration = state.recDuration;
-  rec.layout = $<HTMLSelectElement>('rec-layout').value as 'morph' | 'split';
+  rec.layout = $<HTMLSelectElement>('rec-layout').value as RecLayout;
   rec.captions = $<HTMLInputElement>('rec-captions').checked;
   rec.comp.width = w; rec.comp.height = h;
-  setView(rec.layout === 'morph' ? 'morph' : 'split');
+  setView(viewForRecLayout(rec.layout));
   setPicking(false);
   canvas.classList.add('recording');
-  // 描いたコマを1枚ずつ手動で渡す（取りこぼしを防ぐ）
   const stream = rec.comp.captureStream(0);
   rec.track = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack;
   const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 16_000_000 });
@@ -1149,7 +1448,6 @@ function startRecording() {
   state.anim = null;
   state.morph = 0;
   const yaw0 = camera.yaw;
-  // エンコーダーの準備ができてから動かし始める（最初のコマの取りこぼしを防ぐ）
   recorder.onstart = () => setTimeout(() => {
     if (!rec.active) return;
     rec.rolling = true;
@@ -1169,7 +1467,6 @@ function stopRecording(cancel = false) {
   rec.recorder = null;
   if (!r) return;
   if (cancel) { r.onstop = () => toast('録画を中止しました'); r.stop(); return; }
-  // 最後のコマが1コマ分の長さを持つよう、少し待ってから止める
   progress('動画を仕上げ中', 1);
   setTimeout(() => { r.stop(); progress(null); }, 120);
 }
@@ -1182,7 +1479,7 @@ function composeRecordingFrame(layout: { panel: Panel; rect: Rect }[], _stats: P
   if (!rec.captions) return;
   const unit = Math.min(W, H) / 1080;
   const text = (s: string, x: number, y: number, size: number, align: CanvasTextAlign, alpha = 1) => {
-    if (alpha <= 0.01) return;
+    if (!s || alpha <= 0.01) return;
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.font = `700 ${size}px "Segoe UI", "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif`;
@@ -1196,30 +1493,37 @@ function composeRecordingFrame(layout: { panel: Panel; rect: Rect }[], _stats: P
     ctx.fillText(s, x, y);
     ctx.restore();
   };
+  const customTitle = $<HTMLInputElement>('rec-title-text').value.trim();
+  const creditText = $<HTMLInputElement>('rec-credit-text').value.trim();
   if (rec.layout === 'morph') {
-    const m = state.morph;
-    const clamp = (v: number) => Math.max(0, Math.min(1, v));
-    text('実物スキャン（3D Gaussian Splatting）', W / 2, 48 * unit, 46 * unit, 'center', clamp(1 - m * 3));
-    text('↓ 輪切りにして変身中…', W / 2, 48 * unit, 46 * unit, 'center', clamp(1 - Math.abs(m - 0.5) * 3.3));
-    text('ドット絵のスプライトスタック', W / 2, 48 * unit, 46 * unit, 'center', clamp((m - 0.67) * 3));
+    if (customTitle) {
+      text(customTitle, W / 2, 48 * unit, 46 * unit, 'center');
+    } else {
+      const m = state.morph;
+      const clamp = (v: number) => Math.max(0, Math.min(1, v));
+      text('実物スキャン（3D Gaussian Splatting）', W / 2, 48 * unit, 46 * unit, 'center', clamp(1 - m * 3));
+      text('↓ 輪切りにして変身中…', W / 2, 48 * unit, 46 * unit, 'center', clamp(1 - Math.abs(m - 0.5) * 3.3));
+      text('ドット絵のスプライトスタック', W / 2, 48 * unit, 46 * unit, 'center', clamp((m - 0.67) * 3));
+    }
   } else {
     const titles: Record<Panel, string> = { '3dgs': '元の3DGS', gstack: 'ガウシアン・スタック', stack: state.mode === 'pixel' ? 'ドット絵スタック' : 'スプライトスタック', morph: '' };
+    const fontSize = (layout.length >= 3 ? 30 : 40) * unit;
     for (const l of layout) {
       const sx = W / canvas.width, sy = H / canvas.height;
-      text(titles[l.panel], (l.rect.x + l.rect.w / 2) * sx, l.rect.y * sy + 36 * unit, 40 * unit, 'center');
+      text(titles[l.panel], (l.rect.x + l.rect.w / 2) * sx, l.rect.y * sy + 36 * unit, fontSize, 'center');
     }
+    if (customTitle) text(customTitle, 28 * unit, H - 54 * unit, 28 * unit, 'left', 0.95);
   }
-  text('Claude Code（Opus 5.5）を使用して制作', W - 28 * unit, H - 52 * unit, 24 * unit, 'right', 0.9);
+  if (creditText) text(creditText, W - 28 * unit, H - 52 * unit, 24 * unit, 'right', 0.9);
 }
 
-/** 録画用キャンバスの今のコマを動画に送る */
 function pushRecordingFrame() {
   if (rec.rolling) rec.track?.requestFrame();
 }
 
 // ---- プリセット ----
 interface Preset {
-  label: string; mode: OutputMode; resolution: number; colors: number; palette: PixelOptions['palette'];
+  label: string; mode: OutputMode; resolution: number; colors: number; palette: PaletteMode;
   outline: boolean; outlineColor: string; bg: string;
 }
 const PRESETS: Record<string, Preset> = {
@@ -1230,8 +1534,9 @@ const PRESETS: Record<string, Preset> = {
   soft: { label: 'なめらか（ソフト）', mode: 'soft', resolution: 128, colors: 16, palette: 'auto', outline: false, outlineColor: '#1a1424', bg: '#101216' },
 };
 
-function applyPreset(key: string) {
+function applyPreset(key: string, autoBake = true) {
   const p = PRESETS[key];
+  if (!p) return;
   const resChanged = p.resolution !== state.resolution;
   state.resolution = p.resolution;
   $<HTMLSelectElement>('bake-res').value = String(p.resolution);
@@ -1239,6 +1544,7 @@ function applyPreset(key: string) {
   colorsSlider.set(p.colors);
   state.pixel.palette = p.palette;
   $<HTMLSelectElement>('palette-mode').value = p.palette;
+  $('custom-palette-wrap').hidden = p.palette !== 'custom';
   state.viewOutline = p.outline;
   $<HTMLInputElement>('outline').checked = p.outline;
   $<HTMLInputElement>('outline-color').value = p.outlineColor;
@@ -1247,10 +1553,12 @@ function applyPreset(key: string) {
   $<HTMLInputElement>('bg').value = p.bg;
   state.background = [1, 3, 5].map((k) => parseInt(p.bg.slice(k, k + 2), 16) / 255) as [number, number, number];
   document.querySelectorAll('#presets button').forEach((b) => b.classList.toggle('on', (b as HTMLElement).dataset.preset === key));
-  if (state.raw && !resChanged) refinish();
-  else if (state.data) { const v = state.view; bake().then(() => { if (v !== '3dgs') setView(v); }); }
+  if (autoBake) {
+    if (state.raw && !resChanged) refinish();
+    else if (state.data) { const v = state.view; bake().then(() => { if (v !== '3dgs') setView(v); }); }
+    toast(`プリセット「${p.label}」にしました`);
+  }
   updateBakeStatus();
-  toast(`プリセット「${p.label}」にしました`);
 }
 
 // ---- UI ----
@@ -1262,7 +1570,25 @@ const morphSlider = slider($('morph-sliders'), '変身の\n進み具合', 0, 1, 
 slider($('rec-sliders'), '長さ', 10, 20, 1, 12, (v) => `${v}秒`, (v) => { state.recDuration = v; });
 $('morph-play').onclick = playMorph;
 $<HTMLSelectElement>('split-right').onchange = (e) => { state.splitRight = (e.target as HTMLSelectElement).value as 'stack' | 'gstack'; };
-$<HTMLSelectElement>('palette-mode').onchange = (e) => { state.pixel.palette = (e.target as HTMLSelectElement).value as PixelOptions['palette']; scheduleRefinish(); };
+$<HTMLSelectElement>('palette-mode').onchange = (e) => {
+  const mode = (e.target as HTMLSelectElement).value as PaletteMode;
+  state.pixel.palette = mode;
+  $('custom-palette-wrap').hidden = mode !== 'custom';
+  if (mode === 'custom' && !state.pixel.customPalette?.length) {
+    toast('パレットファイル（.hex / .pal / .png）を選んでください');
+    $<HTMLInputElement>('palette-file').click();
+    return;
+  }
+  scheduleRefinish();
+};
+$<HTMLInputElement>('rec-captions').onchange = (e) => {
+  $('rec-caption-opts').hidden = !(e.target as HTMLInputElement).checked;
+};
+$<HTMLInputElement>('rec-credit-text').oninput = (e) => {
+  const v = (e.target as HTMLInputElement).value.trim();
+  $('credit').textContent = v;
+  $('credit').hidden = !v;
+};
 document.querySelectorAll('#presets button').forEach((b) => b.addEventListener('click', () => applyPreset((b as HTMLElement).dataset.preset!)));
 $('rec-start').onclick = () => {
   if (rec.offline) { rec.cancel = true; return; }
@@ -1272,8 +1598,8 @@ $('rec-start').onclick = () => {
 $('demo-play').onclick = () => {
   if (!state.finished) { toast('先に「焼き込む」を押してください', true); return; }
   if (state.anim?.kind === 'demo') { state.anim = null; state.morph = 0; $('demo-play').textContent = 'デモを再生（録画しない）'; return; }
-  const layout = $<HTMLSelectElement>('rec-layout').value as 'morph' | 'split';
-  setView(layout === 'morph' ? 'morph' : 'split');
+  const layout = $<HTMLSelectElement>('rec-layout').value as RecLayout;
+  setView(viewForRecLayout(layout));
   state.anim = { kind: 'demo', start: performance.now(), dur: state.recDuration, yaw0: camera.yaw, layout };
   $('demo-play').textContent = 'デモを止める';
 };
@@ -1305,7 +1631,6 @@ function sheetOptions(): SheetOptions {
   };
 }
 
-/** 素材を読み込み、ガウシアンにして表示する。ドット絵スタックには元の絵をそのまま使う */
 async function importSprites(files: File[]) {
   spriteFiles = files;
   $('sprite-opts').hidden = false;
@@ -1315,13 +1640,11 @@ async function importSprites(files: File[]) {
     progress('ガウシアンに変換中', 0.5);
     await new Promise((r) => setTimeout(r, 20));
     const conv = spritesToGaussians(src, { layerPx: state.spriteLayerPx, softness: state.spriteSoftness });
-    // ドット絵の素材にはゴミがないので、ゴミ取りフィルタは外す（等間隔のマスでは孤立判定が誤って全部消してしまう）
     const filterInputs = [...document.querySelectorAll<HTMLInputElement>('#filter-sliders input')];
     filterInputs[0].value = '0'; filterInputs[0].dispatchEvent(new Event('input'));
     filterInputs[2].value = '0'; filterInputs[2].dispatchEvent(new Event('input'));
     setData(conv.data, packSplats(conv.data), src.name);
     state.sprite = { src };
-    // 焼き込みの代わりに、元のドット絵をそのままスライスとして使う
     const c = state.stats.center;
     const res = Math.max(src.w, src.d);
     const region: BakeRegion = {
@@ -1342,15 +1665,14 @@ async function importSprites(files: File[]) {
     state.slices = Math.min(128, n);
     slicesSlider.set(state.slices);
     state.bakedKey = currentBakeKey();
-    // 元の色のまま・ドット絵モードで表示
     state.pixel.palette = 'keep';
     $<HTMLSelectElement>('palette-mode').value = 'keep';
+    $('custom-palette-wrap').hidden = true;
     if (state.mode !== 'pixel') ($('bake-mode').querySelector('[data-mode=pixel]') as HTMLButtonElement).click();
     state.selectedSlice = Math.floor(n / 2);
     refinish();
     setTabsEnabled(true);
     camera.target = [region.originX + region.width / 2, (region.y0 + region.y1) / 2, region.originZ + region.width / 2];
-    // 素材全体（横幅と高さの大きいほう）が収まる距離にする
     camera.distance = Math.max(region.width, region.y1 - region.y0) * 2.2;
     setView('compare');
     $('sprite-info').textContent = `${src.w}×${src.d}px × ${n}層 → ガウシアン ${conv.data.count.toLocaleString()}個（中に埋もれたマス ${conv.hidden.toLocaleString()}個は省略）${note}`;
@@ -1366,23 +1688,22 @@ async function importSprites(files: File[]) {
 let lastT = performance.now();
 let fps = 0;
 function frame() {
-  // 1コマずつ書き出している間は、ふつうの描画を止める
   if (rec.offline) { requestAnimationFrame(frame); return; }
   const now = performance.now();
   const dt = now - lastT;
   lastT = now;
   fps = fps ? fps * 0.93 + (1000 / Math.max(dt, 0.1)) * 0.07 : 60;
 
-  // 録画中は、決まった大きさ（1080×1080など）で描く
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const w = rec.active ? rec.width : Math.max(1, Math.round(canvas.clientWidth * dpr));
-  const h = rec.active ? rec.height : Math.max(1, Math.round(canvas.clientHeight * dpr));
+  const h = rec.active ? rec.height : Math.max(canvas.clientHeight > 0 ? Math.round(canvas.clientHeight * dpr) : 1, 1);
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
 
-  // アニメーション（変身・デモ）か、ふつうの自動回転
   const animating = stepAnimation(now);
   clampPitch();
-  if (!animating && state.view !== '3dgs' && state.autoRotate && !drag) camera.yaw += state.rotateSpeed * Math.PI / 180 * Math.min(dt, 100) / 1000;
+  if (!animating && state.view !== '3dgs' && state.autoRotate && !drag && pointers.size === 0) {
+    camera.yaw += state.rotateSpeed * Math.PI / 180 * Math.min(dt, 100) / 1000;
+  }
 
   const layout = layoutFor(state.view, w, h);
   const stats: PanelStats[] = [];
@@ -1400,7 +1721,6 @@ function frame() {
 type Panel = '3dgs' | 'gstack' | 'stack' | 'morph';
 type Rect = { x: number; y: number; w: number; h: number };
 
-/** 表示モードごとの画面の分け方 */
 function layoutFor(v: ViewMode, w: number, h: number): { panel: Panel; rect: Rect }[] {
   if (v === 'compare') {
     const pw = Math.floor(w / 3);
@@ -1412,7 +1732,6 @@ function layoutFor(v: ViewMode, w: number, h: number): { panel: Panel; rect: Rec
       const pw = Math.floor(w / 2);
       return [{ panel: '3dgs', rect: { x: 0, y: 0, w: pw, h } }, { panel: right, rect: { x: pw, y: 0, w: w - pw, h } }];
     }
-    // 縦長の画面では上下に並べる
     const ph = Math.floor(h / 2);
     return [{ panel: '3dgs', rect: { x: 0, y: 0, w, h: ph } }, { panel: right, rect: { x: 0, y: ph, w, h: h - ph } }];
   }
@@ -1506,7 +1825,7 @@ function drawPanel(p: Panel, rect: { x: number; y: number; w: number; h: number 
 let hudTimer = 0;
 function updateHud(layout: { panel: Panel; rect: Rect }[], stats: PanelStats[], w: number, h: number) {
   const now = performance.now();
-  if (now - hudTimer < 200) return; // 文字の書き換えは1秒に5回まで
+  if (now - hudTimer < 200) return;
   hudTimer = now;
   const pitch = `俯角       ${(Math.max(3, camera.pitch * 180 / Math.PI)).toFixed(0)}°`;
   const labels = $('panel-labels');
@@ -1543,26 +1862,64 @@ function updateHud(layout: { panel: Panel; rect: Rect }[], stats: PanelStats[], 
 }
 requestAnimationFrame(frame);
 
-// 動作確認用にコンソールから触れるようにしておく
+// ---------------- 自動デモ実行（URLパラメータ・コンソール共通） ----------------
+const DEMO_MAKERS: Record<DemoKind, { make: () => SplatData; label: string }> = {
+  cube: { make: makeCube, label: 'テスト：色付き立方体' },
+  tree: { make: makeTree, label: 'テスト：木' },
+  house: { make: makeHouse, label: 'テスト：家' },
+  mushroom: { make: makeMushroom, label: 'テスト：キノコ' },
+  car: { make: makeCar, label: 'テスト：車' },
+  chest: { make: makeChest, label: 'テスト：宝箱' },
+  cactus: { make: makeCactus, label: 'テスト：サボテン' },
+};
+const VALID_VIEWS: readonly ViewMode[] = ['3dgs', 'gstack', 'stack', 'compare', 'split', 'morph'];
+
+async function runDemo(kind: DemoKind = 'tree', opts?: { preset?: string; view?: ViewMode }) {
+  const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const entry = DEMO_MAKERS[kind];
+  if (!entry) return;
+  if (opts?.preset && opts.preset in PRESETS) {
+    applyPreset(opts.preset, false);
+  }
+  state.data = null;
+  loadDummy(entry.make, entry.label);
+  for (let i = 0; i < 60 && !state.data; i++) await wait(100);
+  if (!state.data) return;
+  await wait(120);
+  const r = canvas.getBoundingClientRect();
+  const candidates: [number, number][] = [
+    [0.2, 0.8], [0.8, 0.8], [0.25, 0.82], [0.75, 0.82],
+    [0.35, 0.84], [0.65, 0.84], [0.5, 0.86], [0.5, 0.78],
+  ];
+  for (const [u, v] of candidates) {
+    if (levelAt(r.width * u, r.height * v, true)) break;
+  }
+  state.isoMin = 3;
+  isoMinSlider.set(3);
+  requestIsolation();
+  for (let i = 0; i < 100 && !state.isoCounts; i++) await wait(100);
+  recomputeMask();
+  autoCrop();
+  if (state.groundY !== null) $('crop-ground').click();
+  await bake();
+  if (opts?.view && VALID_VIEWS.includes(opts.view)) {
+    setView(opts.view);
+    if (opts.view === 'morph') playMorph();
+  }
+}
+
+{
+  const params = new URLSearchParams(location.search);
+  const demoParam = params.get('demo');
+  if (demoParam && demoParam in DEMO_MAKERS) {
+    const presetParam = params.get('preset') ?? undefined;
+    const viewParam = params.get('view') as ViewMode | null;
+    const view = viewParam && VALID_VIEWS.includes(viewParam) ? viewParam : undefined;
+    void runDemo(demoParam as DemoKind, { preset: presetParam, view });
+  }
+}
+
 (window as any).splatStack = {
   state, camera, stack, renderer, stackGeometry,
-  /** 動作確認用：テストの木で「水平合わせ→ゴミ取り→囲む→焼き込み」までを一気に行う */
-  async demo(kind: 'tree' | 'house' | 'mushroom' | 'car' | 'chest' | 'cactus' = 'tree') {
-    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-    const makers = { tree: makeTree, house: makeHouse, mushroom: makeMushroom, car: makeCar, chest: makeChest, cactus: makeCactus };
-    state.data = null;
-    loadDummy(makers[kind], `テスト：${kind}`);
-    for (let i = 0; i < 40 && !state.data; i++) await wait(100);
-    await wait(200);
-    const r = canvas.getBoundingClientRect();
-    setPicking(true);
-    levelAt(200, r.height * 0.8);
-    state.isoMin = 3;
-    requestIsolation();
-    for (let i = 0; i < 80 && !state.isoCounts; i++) await wait(100);
-    recomputeMask();
-    autoCrop();
-    $('crop-ground').click();
-    await bake();
-  },
+  demo: runDemo,
 };

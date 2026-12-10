@@ -1,11 +1,12 @@
 // 焼き込んだ層の仕上げ：ソフトモード／ドット絵モード（減色・アルファ2値化・輪郭線）
 import type { BakeRaw } from './baker';
-import { GAMEBOY, NES, PICO8, nearest, type RGB } from './palettes';
+import { ENDESGA32, GAMEBOY, NES, PICO8, SWEETIE16, nearest, type RGB } from './palettes';
 
 export type OutputMode = 'soft' | 'pixel';
+export type PaletteMode = 'auto' | 'auto256' | 'full' | 'gb' | 'nes' | 'pico8' | 'sweetie16' | 'endesga32' | 'custom' | 'keep';
 
 export interface PixelOptions {
-  /** 色数（4〜32） */
+  /** 色数（4〜256） */
   colors: number;
   /** これ以上の不透明度なら「ある」とみなす（0〜1） */
   alphaThreshold: number;
@@ -15,8 +16,10 @@ export interface PixelOptions {
   outlineColor: [number, number, number];
   /** スキャンは表面にしかガウシアンがないので、輪切りが「輪」になる。その内側を埋める */
   fillInside: boolean;
-  /** 'auto' = 自動で色を選ぶ / 'gb' = ゲームボーイ4階調 / 'nes' = ファミコンの色に寄せる / 'pico8' = PICO-8の16色に寄せる */
-  palette: 'auto' | 'gb' | 'nes' | 'pico8' | 'keep';
+  /** パレットの種類 */
+  palette: PaletteMode;
+  /** カスタムパレット（palette === 'custom' のときに使う） */
+  customPalette?: RGB[] | null;
   /** ディザ（中間の色を点々の混ざりで表す） */
   dither: boolean;
 }
@@ -68,9 +71,9 @@ export function finish(raw: BakeRaw, mode: OutputMode, opt: PixelOptions): Finis
     for (let i = 3; i < o.length; i += 4) o[i] = o[i] >= th ? 255 : 0;
     return o;
   });
-  // 2) 全層共通のパレットをメディアンカットで作る（層ごとに色がばらつかないように）
+  // 2) 全層共通のパレットを決める（層ごとに色がばらつかないように）
   let palette: RGB[] | null;
-  if (opt.palette === 'keep') {
+  if (opt.palette === 'keep' || opt.palette === 'full') {
     // 元の色のまま（スプライトスタック素材から読み込んだドット絵を、そのまま使うとき）
     palette = null;
     for (const o of layers) for (let i = 0; i < o.length; i += 4) if (!o[i + 3]) o[i] = o[i + 1] = o[i + 2] = 0;
@@ -90,10 +93,15 @@ export function finish(raw: BakeRaw, mode: OutputMode, opt: PixelOptions): Finis
         const p = palette[l < t1 ? 0 : l < t2 ? 1 : l < t3 ? 2 : 3];
         o[i] = p[0]; o[i + 1] = p[1]; o[i + 2] = p[2];
       }
+  } else if (opt.palette === 'custom' && opt.customPalette && opt.customPalette.length > 0) {
+    palette = opt.customPalette;
   } else {
     let pal = medianCut(layers, opt.colors);
-    // ファミコン風・PICO-8風：作った色を、その機種で出せる一番近い色に寄せる
-    const fixed = opt.palette === 'nes' ? NES : opt.palette === 'pico8' ? PICO8 : null;
+    const fixed = opt.palette === 'nes' ? NES
+      : opt.palette === 'pico8' ? PICO8
+      : opt.palette === 'sweetie16' ? SWEETIE16
+      : opt.palette === 'endesga32' ? ENDESGA32
+      : null;
     if (fixed) {
       const seen = new Set<number>();
       pal = pal.map((c) => fixed[nearest(fixed, c[0], c[1], c[2])]).filter((c) => {
@@ -158,7 +166,7 @@ function nearestIndex(pal: [number, number, number][], r: number, g: number, b: 
 }
 
 /** メディアンカット減色：色の箱を「一番幅の広い色成分の中央」で割り続ける */
-function medianCut(layers: Uint8ClampedArray[], k: number): [number, number, number][] {
+export function medianCut(layers: Uint8ClampedArray[], k: number): [number, number, number][] {
   let total = 0;
   for (const o of layers) for (let i = 3; i < o.length; i += 4) if (o[i]) total++;
   if (total === 0) return [[0, 0, 0]];
@@ -169,7 +177,7 @@ function medianCut(layers: Uint8ClampedArray[], k: number): [number, number, num
     for (let i = 0; i < o.length; i += 4)
       if (o[i + 3] && (c++ % step) === 0) cols.push(o[i], o[i + 1], o[i + 2]);
   const n = cols.length / 3;
-  type Box = { idx: Uint32Array };
+  type Box = { idx: Uint32Array; r?: { ch: number; w: number } };
   const all = new Uint32Array(n);
   for (let i = 0; i < n; i++) all[i] = i;
   let boxes: Box[] = [{ idx: all }];
@@ -189,7 +197,7 @@ function medianCut(layers: Uint8ClampedArray[], k: number): [number, number, num
     let bi = -1, bestScore = 0, bestCh = 0;
     boxes.forEach((b, i) => {
       if (b.idx.length < 2) return;
-      const r = range(b);
+      const r = b.r ?? (b.r = range(b));
       const score = r.w * Math.sqrt(b.idx.length);
       if (score > bestScore) { bestScore = score; bi = i; bestCh = r.ch; }
     });
