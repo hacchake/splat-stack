@@ -11,9 +11,9 @@
   <meta property="og:url" content="https://hacchake.github.io/splat-stack/game.html" />
   <meta name="twitter:card" content="summary" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Cpolygon points='32,48 54,37 32,26 10,37' fill='%236fd3ff' opacity='0.55'/%3E%3Cpolygon points='32,40 54,29 32,18 10,29' fill='%236fd3ff' opacity='0.85'/%3E%3Cpolygon points='32,32 54,21 32,10 10,21' fill='%23ffb547'/%3E%3C/svg%3E" />
-  <script type="module" crossorigin src="./assets/game-B5idkn8l.js"></script>
+  <script type="module" crossorigin src="./assets/game-By_Vsc_J.js"></script>
   <link rel="modulepreload" crossorigin href="./assets/preload-helper-LhTtnidS.js">
-  <link rel="stylesheet" crossorigin href="./assets/game-B_UXpWLr.css">
+  <link rel="stylesheet" crossorigin href="./assets/game-B9tNNw3k.css">
 </head>
 <body>
   <div id="game-app">
@@ -129,6 +129,7 @@
     <div id="sandbox-bar" hidden>
       <span class="bar-lbl">📊 3方式ベンチマーク：</span>
       <button id="sb-add10">➕ +10個追加</button>
+      <button id="sb-foes" title="バトルで倒したことのある敵を島に並べて、3方式で比べられます">👾 倒した敵</button>
       <button id="sb-all-pixel" class="primary-sm">🧱 ③ スプライトスタック（超軽量）</button>
       <button id="sb-all-gstack">🌀 ② ガウシアン・スタック（滑らか）</button>
       <button id="sb-all-3dgs">🌫️ ① 元の3DGS（重い）</button>
@@ -153,6 +154,10 @@
           <button data-prop="erase" class="danger">🗑️ 消す</button>
         </div>
       </div>
+      <div class="bar-row">
+        <div class="prop-list" id="prop-extra"></div>
+      </div>
+      <div class="bar-row"><small id="prop-extra-note" class="muted"></small></div>
       <div class="bar-row opts">
         <label class="chk"><input type="checkbox" id="chk-autodrive" checked /> 🚗 車を自動運転させる</label>
         <label class="chk"><input type="checkbox" id="chk-turntable" checked /> 🔄 台座をゆっくり回す</label>
