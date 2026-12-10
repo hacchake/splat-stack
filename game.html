@@ -11,14 +11,27 @@
   <meta property="og:url" content="https://hacchake.github.io/splat-stack/game.html" />
   <meta name="twitter:card" content="summary" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Cpolygon points='32,48 54,37 32,26 10,37' fill='%236fd3ff' opacity='0.55'/%3E%3Cpolygon points='32,40 54,29 32,18 10,29' fill='%236fd3ff' opacity='0.85'/%3E%3Cpolygon points='32,32 54,21 32,10 10,21' fill='%23ffb547'/%3E%3C/svg%3E" />
-  <script type="module" crossorigin src="./assets/game-2xENzem5.js"></script>
+  <script type="module" crossorigin src="./assets/game-BmHsS0x8.js"></script>
   <link rel="modulepreload" crossorigin href="./assets/preload-helper-LhTtnidS.js">
-  <link rel="stylesheet" crossorigin href="./assets/game-BsFYQkfG.css">
+  <link rel="stylesheet" crossorigin href="./assets/game-B_UXpWLr.css">
 </head>
 <body>
   <div id="game-app">
     <canvas id="world-gl"></canvas>
     <canvas id="fx-overlay"></canvas>
+
+    <!-- モンスター図鑑：3つの表示方式で見比べる -->
+    <aside id="zukan-panel" hidden>
+      <div class="zk-head"><b>📖 モンスター図鑑</b><span id="zk-count"></span></div>
+      <div id="zk-detail"></div>
+      <div class="zk-ctrl">
+        <button id="zk-prev" title="前へ（←）">◀ 前</button>
+        <button id="zk-next" title="次へ（→）">次 ▶</button>
+        <label><input type="checkbox" id="zk-spin" checked /> 回す</label>
+        <label class="zk-zoom">大きさ <input type="range" id="zk-zoom" min="0.6" max="1.8" step="0.05" value="1" /></label>
+      </div>
+      <div id="zk-list"></div>
+    </aside>
 
     <!-- 上部バー：モード切替・テーマ切替・録画・本体リンク -->
     <header id="top-bar">
@@ -31,6 +44,7 @@
         <button data-mode="battle" class="on">⚔️ VRAM防衛バトル</button>
         <button data-mode="sandbox">📊 性能比較・実験</button>
         <button data-mode="diorama">🏡 ジオラマ編集</button>
+        <button data-mode="zukan">📖 図鑑</button>
       </div>
 
       <div class="top-actions">
