@@ -15,9 +15,9 @@
   <meta name="twitter:title" content="Splat Stack — 3DGSをドット絵スプライトスタックに変換" />
   <meta name="twitter:description" content="3D Gaussian Splatting（.ply / .splat / .spz）をブラウザで輪切りして、くるくる回るドット絵スプライトスタックに変換・録画。" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Cpolygon points='32,48 54,37 32,26 10,37' fill='%236fd3ff' opacity='0.55'/%3E%3Cpolygon points='32,40 54,29 32,18 10,29' fill='%236fd3ff' opacity='0.85'/%3E%3Cpolygon points='32,32 54,21 32,10 10,21' fill='%23ffb547'/%3E%3C/svg%3E" />
-  <script type="module" crossorigin src="./assets/main-ShF69rpJ.js"></script>
-  <link rel="modulepreload" crossorigin href="./assets/preload-helper-CIsCzu0K.js">
-  <link rel="stylesheet" crossorigin href="./assets/main-CH1F9oJT.css">
+  <script type="module" crossorigin src="./assets/main-O5QUK8Rr.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/preload-helper-lrZToZY3.js">
+  <link rel="stylesheet" crossorigin href="./assets/main-DqPl2mOq.css">
 </head>
 <body>
   <div id="app">
@@ -30,9 +30,11 @@
         <button data-view="stack" disabled title="先に「焼き込む」を押してください">ドット絵スタック</button>
         <button data-view="ascii" disabled title="先に「焼き込む」を押してください。ガウシアン1個を文字1つに置き換えて描きます">ASCII</button>
         <button data-view="asciiStack" disabled title="先に「焼き込む」を押してください。輪切りをマス目ごとに1文字へ間引いて描きます">ASCIIスタック</button>
+        <button data-view="poly" disabled title="先に「焼き込む」を押してください。輪切りから三角形の面を作って、ふつうの3DCGとして描きます">ポリゴン</button>
         <button data-view="split" disabled title="先に「焼き込む」を押してください">左右比較</button>
         <button data-view="compare" disabled title="先に「焼き込む」を押してください">3分割</button>
         <button data-view="compare5" disabled title="先に「焼き込む」を押してください。5つの描き方を同じ大きさで並べます">5分割</button>
+        <button data-view="compare6" disabled title="先に「焼き込む」を押してください。ポリゴンも入れた6つの描き方を同じ大きさで並べます">6分割</button>
         <button data-view="morph" disabled title="先に「焼き込む」を押してください">変身</button>
       </div>
       <div id="panel-labels"></div>
@@ -255,6 +257,19 @@
         <div id="ascii-sliders"></div>
       </section>
 
+      <section id="sec-poly">
+        <h2>8c. ポリゴン（ふつうの3DCG）</h2>
+        <div class="sub">輪切りから三角形の面を作って描きます。3つの作り方を切り替えて見比べられます。
+          「軽さ優先」は面を粗くして色は頂点だけ（1体 6000 枚まで）。「見た目をそろえる」は面を輪切りの1ピクセルの細かさに（③ と同じ細かさ）。
+          「テクスチャ有り」は面は軽さ優先と同じ粗さで、模様を輪切りの1ピクセルと同じ細かさの画像にして貼ります。GPUメモリには画像の分も入れて数えます。</div>
+        <div class="row"><span class="lbl">作り方</span>
+          <select id="p-mode">
+            <option value="lite">軽さ優先（粗い面＋頂点の色）</option>
+            <option value="match" selected>見た目をそろえる（③ と同じ細かさの面）</option>
+            <option value="tex">テクスチャ有り（粗い面＋模様の画像）</option>
+          </select><span></span></div>
+      </section>
+
       <section id="sec-demo">
         <h2>9. デモ・録画（X投稿用）</h2>
         <div class="group-title">プリセット（背景色・解像度・色数をまとめて変更）</div>
@@ -267,7 +282,7 @@
         </div>
         <div class="group-title">左右比較</div>
         <div class="row"><span class="lbl">右側に出すもの</span>
-          <select id="split-right"><option value="stack" selected>ドット絵スタック</option><option value="gstack">ガウシアン・スタック</option><option value="ascii">ASCIIスプラット</option><option value="asciiStack">ASCIIスタック</option></select><span></span></div>
+          <select id="split-right"><option value="stack" selected>ドット絵スタック</option><option value="gstack">ガウシアン・スタック</option><option value="ascii">ASCIIスプラット</option><option value="asciiStack">ASCIIスタック</option><option value="poly">ポリゴン</option></select><span></span></div>
         <div class="group-title">変身演出</div>
         <button id="morph-play" class="primary">変身を再生（もう一度押すと元に戻る）</button>
         <div id="morph-sliders"></div>

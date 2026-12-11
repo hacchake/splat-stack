@@ -11,8 +11,8 @@
   <meta property="og:url" content="https://hacchake.github.io/splat-stack/game.html" />
   <meta name="twitter:card" content="summary" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Cpolygon points='32,48 54,37 32,26 10,37' fill='%236fd3ff' opacity='0.55'/%3E%3Cpolygon points='32,40 54,29 32,18 10,29' fill='%236fd3ff' opacity='0.85'/%3E%3Cpolygon points='32,32 54,21 32,10 10,21' fill='%23ffb547'/%3E%3C/svg%3E" />
-  <script type="module" crossorigin src="./assets/game-DY87AswQ.js"></script>
-  <link rel="modulepreload" crossorigin href="./assets/preload-helper-CIsCzu0K.js">
+  <script type="module" crossorigin src="./assets/game-CuSg-zaE.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/preload-helper-lrZToZY3.js">
   <link rel="stylesheet" crossorigin href="./assets/game-owR7a-mv.css">
 </head>
 <body>
@@ -128,7 +128,7 @@
     <!-- 性能比較・実験モードバー -->
     <div id="sandbox-bar" hidden>
       <button class="min-btn" type="button" data-label="📊 比較バー" title="最小化／元に戻す">−</button>
-      <span class="bar-lbl">📊 5方式ベンチマーク：</span>
+      <span class="bar-lbl">📊 6方式ベンチマーク：</span>
       <button id="sb-add10">➕ +10個追加</button>
       <button id="sb-foes" title="バトルで倒したことのある敵を島に並べて、3方式で比べられます">👾 倒した敵</button>
       <button id="sb-all-pixel" class="primary-sm">🧱 ③ スプライトスタック（画像の輪切り）</button>
@@ -136,9 +136,10 @@
       <button id="sb-all-3dgs">🌫️ ① 元の3DGS（重い）</button>
       <button id="sb-all-ascii">🔤 ④ ASCIIスプラット</button>
       <button id="sb-all-asciistack">🔠 ⑤ ASCIIスタック</button>
+      <button id="sb-all-poly">🔺 ⑥ ポリゴン</button>
       <button id="sb-reset">🔄 リセット</button>
       <span class="bar-sep"></span>
-      <button id="sb-load" title="160個に増やして ①→②→③→④→⑤ を4秒ずつ自動計測し、FPSとメモリを並べて表示します">🔥 負荷テスト</button>
+      <button id="sb-load" title="160個に増やして ①→②→③→④→⑤→⑥ を4秒ずつ自動計測し、FPSとメモリを並べて表示します">🔥 負荷テスト</button>
       <button id="sb-wipe" title="1画面の左を①元の3DGS、右を③スプライトスタックにして、境目をドラッグで動かせます">↔️ 境目ドラッグ比較</button>
       <button id="sb-demo" title="方式の切り替えと比較を、字幕つきで自動再生します（展示・撮影向け）">🎬 デモ（自動）</button>
     </div>
@@ -183,6 +184,7 @@
           <option value="split2">↔️ 2画面（方式を選んで比較）</option>
           <option value="split3">▥ 3画面（方式を選んで比較）</option>
           <option value="split5">▦ 5画面（①〜⑤すべて）</option>
+          <option value="split6">▦ 6画面（①〜⑥すべて）</option>
         </select>
       </div>
       <div id="split-picks" class="mini-slider" hidden></div>
@@ -220,6 +222,14 @@
           <input id="ascii-min" type="range" min="3" max="16" step="1" value="5" />
           <input id="ascii-max" type="range" min="8" max="64" step="1" value="30" />
         </div>
+      </div>
+      <div id="poly-opts" class="mini-slider" hidden>
+        <span title="軽さ優先：面を粗くして色は頂点だけ（1体 6000 枚まで）／見た目をそろえる：面を輪切りの1ピクセルの細かさに（③ と同じ）／テクスチャ有り：粗い面に、輪切りの1ピクセルと同じ細かさの模様の画像を貼る（画像の分もVRAMに数える）">🔺 ⑥ ポリゴンの作り方</span>
+        <select id="poly-mode">
+          <option value="lite">軽さ優先（粗い面＋頂点の色）</option>
+          <option value="match" selected>見た目をそろえる（③ と同じ細かさの面）</option>
+          <option value="tex">テクスチャ有り（粗い面＋模様の画像）</option>
+        </select>
       </div>
       <div class="mini-slider">
         <span>層のすき間（輪切り分解）</span>
