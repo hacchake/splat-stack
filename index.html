@@ -15,9 +15,9 @@
   <meta name="twitter:title" content="Splat Stack — 3DGSをドット絵スプライトスタックに変換" />
   <meta name="twitter:description" content="3D Gaussian Splatting（.ply / .splat / .spz）をブラウザで輪切りして、くるくる回るドット絵スプライトスタックに変換・録画。" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Cpolygon points='32,48 54,37 32,26 10,37' fill='%236fd3ff' opacity='0.55'/%3E%3Cpolygon points='32,40 54,29 32,18 10,29' fill='%236fd3ff' opacity='0.85'/%3E%3Cpolygon points='32,32 54,21 32,10 10,21' fill='%23ffb547'/%3E%3C/svg%3E" />
-  <script type="module" crossorigin src="./assets/main-CopfKkWM.js"></script>
-  <link rel="modulepreload" crossorigin href="./assets/preload-helper-LhTtnidS.js">
-  <link rel="stylesheet" crossorigin href="./assets/main-Czr8brxP.css">
+  <script type="module" crossorigin src="./assets/main-DnkURQFi.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/preload-helper-Cy_BWrij.js">
+  <link rel="stylesheet" crossorigin href="./assets/main-CH1F9oJT.css">
 </head>
 <body>
   <div id="app">
@@ -28,8 +28,11 @@
         <button data-view="3dgs" class="on">元の3DGS</button>
         <button data-view="gstack" disabled title="先に「焼き込む」を押してください">ガウシアン</button>
         <button data-view="stack" disabled title="先に「焼き込む」を押してください">ドット絵スタック</button>
+        <button data-view="ascii" disabled title="先に「焼き込む」を押してください。ガウシアン1個を文字1つに置き換えて描きます">ASCII</button>
+        <button data-view="asciiStack" disabled title="先に「焼き込む」を押してください。輪切りをマス目ごとに1文字へ間引いて描きます">ASCIIスタック</button>
         <button data-view="split" disabled title="先に「焼き込む」を押してください">左右比較</button>
         <button data-view="compare" disabled title="先に「焼き込む」を押してください">3分割</button>
+        <button data-view="compare5" disabled title="先に「焼き込む」を押してください。5つの描き方を同じ大きさで並べます">5分割</button>
         <button data-view="morph" disabled title="先に「焼き込む」を押してください">変身</button>
       </div>
       <div id="panel-labels"></div>
@@ -200,6 +203,15 @@
           <button id="exp-turntable" disabled title="今の俯角・輪郭線・影の見た目のまま、背景透過で回転させた2Dシートを保存します">回転スプライトシート（PNG）</button>
         </div>
         <div class="sub">Godot・GameMakerなどのスプライトスタッキングでは「下の層が先頭」の縦並び、一般的な2Dゲームでは「回転スプライトシート」がそのまま使えます。</div>
+        <div class="group-title">文字で描いたもの（ASCII）</div>
+        <div class="row"><span class="lbl">方式</span>
+          <select id="exp-ascii-style"><option value="ascii">ASCIIスプラット</option><option value="asciiStack" selected>ASCIIスタック</option></select><span></span></div>
+        <div class="btns">
+          <button id="exp-ascii-png" disabled title="上の「方向数」の向きから、今の文字の大きさ・色のまま背景透過で描いたシートを保存します">回転シート（PNG）</button>
+          <button id="exp-ascii-txt" disabled title="文字だけのアスキーアート。方向ごとに1つずつ、1つのファイルにまとめます">テキスト（.txt）</button>
+          <button id="exp-ascii-html" disabled title="1文字ずつ色の付いたアスキーアート。ブラウザで開けます">色付き（.html）</button>
+        </div>
+        <div class="sub">文字の細かさは、今の表示の大きさ（ズーム）と「8b. 文字で描く」の設定で決まります。ズームアウトすると文字が少なくなります。</div>
       </section>
 
       <section id="sec-stack">
@@ -225,6 +237,24 @@
         <div class="sub">層の中の描く順番は、8方向から見たときの「奥→手前」の並びをあらかじめ作ってあり、カメラの向きに一番近いものを使います（描くときの並べ替えはしません）。</div>
       </section>
 
+      <section id="sec-ascii">
+        <h2>8b. 文字で描く（ASCII）</h2>
+        <div class="sub">「ASCII」はガウシアン1個を文字1つに、「ASCIIスタック」は輪切りをマス目ごとにまとめて文字1つに置き換えて描きます。どちらも「焼き込む」で作ったデータから作ります（並べ替えなし）。</div>
+        <div class="row"><span class="lbl">文字の選び方</span>
+          <select id="a-map">
+            <option value="shade">陰影と面の向き（輪郭は | / \ - ）</option>
+            <option value="lum">明るさ（ .:;1fCG0@ ）</option>
+            <option value="code">ソースコードを流し込む</option>
+          </select><span></span></div>
+        <div class="row"><span class="lbl">文字の色</span>
+          <select id="a-color">
+            <option value="orig">元の色</option>
+            <option value="matrix">マトリックス風（緑）</option>
+            <option value="syntax">エディタ風（色分け）</option>
+          </select><span></span></div>
+        <div id="ascii-sliders"></div>
+      </section>
+
       <section id="sec-demo">
         <h2>9. デモ・録画（X投稿用）</h2>
         <div class="group-title">プリセット（背景色・解像度・色数をまとめて変更）</div>
@@ -237,7 +267,7 @@
         </div>
         <div class="group-title">左右比較</div>
         <div class="row"><span class="lbl">右側に出すもの</span>
-          <select id="split-right"><option value="stack" selected>ドット絵スタック</option><option value="gstack">ガウシアン・スタック</option></select><span></span></div>
+          <select id="split-right"><option value="stack" selected>ドット絵スタック</option><option value="gstack">ガウシアン・スタック</option><option value="ascii">ASCIIスプラット</option><option value="asciiStack">ASCIIスタック</option></select><span></span></div>
         <div class="group-title">変身演出</div>
         <button id="morph-play" class="primary">変身を再生（もう一度押すと元に戻る）</button>
         <div id="morph-sliders"></div>
