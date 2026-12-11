@@ -4,15 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Splat Stack World — 3DGS・ガウシアンスタック・スプライトスタック 2.5Dバトル＆性能比較</title>
-  <meta name="description" content="3D Gaussian Splatting（3DGS）を『ガウシアン・スタック（滑らか＆事前ソート）』や『スプライトスタック（超軽量画像スライス）』へ変換・比較できる2.5Dバトル＆性能デモ。" />
+  <meta name="description" content="3D Gaussian Splatting（3DGS）を『ガウシアン・スタック（滑らか＆事前ソート）』や『スプライトスタック（画像の輪切り）』へ変換・比較できる2.5Dバトル＆性能デモ。" />
   <meta property="og:title" content="Splat Stack World — 3DGS / ガウシアン・スタック / スプライトスタック 比較デモ" />
   <meta property="og:description" content="重たい3DGSをガウシアン・スタックやスプライトスタックへ軽量化！メモリ削減率とGPU負荷がリアルタイムに見える2.5Dゲーム＆ベンチマーク。" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://hacchake.github.io/splat-stack/game.html" />
   <meta name="twitter:card" content="summary" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Cpolygon points='32,48 54,37 32,26 10,37' fill='%236fd3ff' opacity='0.55'/%3E%3Cpolygon points='32,40 54,29 32,18 10,29' fill='%236fd3ff' opacity='0.85'/%3E%3Cpolygon points='32,32 54,21 32,10 10,21' fill='%23ffb547'/%3E%3C/svg%3E" />
-  <script type="module" crossorigin src="./assets/game-N_SO-chW.js"></script>
-  <link rel="modulepreload" crossorigin href="./assets/preload-helper-Cy_BWrij.js">
+  <script type="module" crossorigin src="./assets/game-yzZ-pkjp.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/preload-helper-WTvldONc.js">
   <link rel="stylesheet" crossorigin href="./assets/game-owR7a-mv.css">
 </head>
 <body>
@@ -131,7 +131,7 @@
       <span class="bar-lbl">📊 5方式ベンチマーク：</span>
       <button id="sb-add10">➕ +10個追加</button>
       <button id="sb-foes" title="バトルで倒したことのある敵を島に並べて、3方式で比べられます">👾 倒した敵</button>
-      <button id="sb-all-pixel" class="primary-sm">🧱 ③ スプライトスタック（超軽量）</button>
+      <button id="sb-all-pixel" class="primary-sm">🧱 ③ スプライトスタック（画像の輪切り）</button>
       <button id="sb-all-gstack">🌀 ② ガウシアン・スタック（滑らか）</button>
       <button id="sb-all-3dgs">🌫️ ① 元の3DGS（重い）</button>
       <button id="sb-all-ascii">🔤 ④ ASCIIスプラット</button>
@@ -189,7 +189,7 @@
       <div class="mini-slider" id="style-row">
         <span id="style-select-label">表示方式</span>
         <select id="stack-style-select" title="1画面のときの表示方式を選びます">
-          <option value="stack">🧱 ③ スプライトスタック（超軽量）</option>
+          <option value="stack">🧱 ③ スプライトスタック（画像の輪切り）</option>
           <option value="gstack" selected>🌀 ② ガウシアン・スタック（滑らか）</option>
           <option value="raw3dgs">🌫️ ① 元の3DGS（重い）</option>
         </select>
