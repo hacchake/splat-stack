@@ -15,8 +15,8 @@
   <meta name="twitter:title" content="Splat Stack — 3DGSをドット絵スプライトスタックに変換" />
   <meta name="twitter:description" content="3D Gaussian Splatting（.ply / .splat / .spz）をブラウザで輪切りして、くるくる回るドット絵スプライトスタックに変換・録画。" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Cpolygon points='32,48 54,37 32,26 10,37' fill='%236fd3ff' opacity='0.55'/%3E%3Cpolygon points='32,40 54,29 32,18 10,29' fill='%236fd3ff' opacity='0.85'/%3E%3Cpolygon points='32,32 54,21 32,10 10,21' fill='%23ffb547'/%3E%3C/svg%3E" />
-  <script type="module" crossorigin src="./assets/main-yPWGF2U1.js"></script>
-  <link rel="modulepreload" crossorigin href="./assets/preload-helper-Bmys36to.js">
+  <script type="module" crossorigin src="./assets/main-C64Lfeu3.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/preload-helper-BxErqBUX.js">
   <link rel="stylesheet" crossorigin href="./assets/main-DqPl2mOq.css">
 </head>
 <body>
@@ -88,7 +88,7 @@
 
       <section>
         <h2>1. 読み込み</h2>
-        <label class="file-btn">ファイルを選ぶ（.ply / .splat / .spz）<input id="file" type="file" accept=".ply,.splat,.spz" /></label>
+        <label class="file-btn" title="① 3DGS（.ply/.splat/.spz）・② ガウシアン・スタック（.gstack.ply）・④ ASCIIスプラット（.asciisplat.txt）・⑤ ASCIIスタック（.asciistack.txt）・⑥ ポリゴン（.glb）。③ は下の「素材を選ぶ」から">ファイルを選ぶ（.ply / .splat / .spz / .glb / .txt）<input id="file" type="file" accept=".ply,.splat,.spz,.glb,.txt" /></label>
         <div class="sub">テスト用データ（わざと傾けて、ゴミも混ぜてあります）</div>
         <div class="btns">
           <button id="dummy-cube">色付き立方体</button>
@@ -200,6 +200,14 @@
           <button id="exp-vox" disabled title="MagicaVoxel や Blender 等で開けるボクセル形式で保存します">ボクセル（.vox）</button>
           <button id="exp-ply" disabled title="表示中のガウシアン（クロップ・フィルタ・上方向合わせを反映）を、ほかの3DGSツールでも開ける形で保存します">3DGS（.ply）</button>
         </div>
+        <div class="group-title">6方式のデータ（このツールで読み込み直せる形）</div>
+        <div class="btns">
+          <button id="exp-gstack" disabled title="② ガウシアン・スタック：層ごとの平たい楕円と層番号。ふつうの3DGSの .ply としても開けます">② ガウシアン・スタック（.gstack.ply）</button>
+          <button id="exp-asciisplat" disabled title="④ ASCIIスプラット：1行に文字1つ（位置・文字・色・大きさ・面の向き）。文字の細かさは今の表示のまま">④ ASCIIスプラット（.txt）</button>
+          <button id="exp-asciistack" disabled title="⑤ ASCIIスタック：下の層から順に、文字の絵と色の表。文字の細かさは今の表示のまま">⑤ ASCIIスタック（.txt）</button>
+          <button id="exp-glb" disabled title="⑥ ポリゴン：今の「作り方」の面を glTF（.glb）に。Blender などでも開けます">⑥ ポリゴン（.glb）</button>
+        </div>
+        <div class="sub">① は上の「3DGS（.ply）」、③ は「スプライトシート・連番PNG・ボクセル」です。6つのどれも「1. 読み込み」から読み込めて、ほかの5つに変換できます（③ は「素材を選ぶ」から）。</div>
         <div class="group-title">2Dゲーム用（回転済みスプライトシート）</div>
         <div class="row"><span class="lbl">方向数</span>
           <select id="exp-dirs"><option value="4">4方向</option><option value="8" selected>8方向</option><option value="16">16方向</option></select><span></span></div>
