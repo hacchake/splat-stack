@@ -11,8 +11,8 @@
   <meta property="og:url" content="https://hacchake.github.io/splat-stack/game.html" />
   <meta name="twitter:card" content="summary" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Cpolygon points='32,48 54,37 32,26 10,37' fill='%236fd3ff' opacity='0.55'/%3E%3Cpolygon points='32,40 54,29 32,18 10,29' fill='%236fd3ff' opacity='0.85'/%3E%3Cpolygon points='32,32 54,21 32,10 10,21' fill='%23ffb547'/%3E%3C/svg%3E" />
-  <script type="module" crossorigin src="./assets/game-CQdA9NRQ.js"></script>
-  <link rel="modulepreload" crossorigin href="./assets/preload-helper-COSrjaMJ.js">
+  <script type="module" crossorigin src="./assets/game-CwgMGIIK.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/preload-helper-Bmys36to.js">
   <link rel="stylesheet" crossorigin href="./assets/game-owR7a-mv.css">
 </head>
 <body>
@@ -133,14 +133,16 @@
       <button id="sb-foes" title="バトルで倒したことのある敵を島に並べて、3方式で比べられます">👾 倒した敵</button>
       <button id="sb-all-pixel" class="primary-sm">🧱 ③ スプライトスタック（画像の輪切り）</button>
       <button id="sb-all-gstack">🌀 ② ガウシアン・スタック（滑らか）</button>
-      <button id="sb-all-3dgs">🌫️ ① 元の3DGS（重い）</button>
+      <button id="sb-all-3dgs">🌫️ ① 3DGS（重い）</button>
       <button id="sb-all-ascii">🔤 ④ ASCIIスプラット</button>
       <button id="sb-all-asciistack">🔠 ⑤ ASCIIスタック</button>
       <button id="sb-all-poly">🔺 ⑥ ポリゴン</button>
+      <button id="sb-k-castle" title="Kenney の Castle Kit（CC0）の部品を組んだ城を、島いっぱいに1つ置きます（これまでより細かい焼き込み）">🏰 高精細：城</button>
+      <button id="sb-k-town" title="Kenney の Fantasy Town Kit（CC0）の部品を組んだ町を、島いっぱいに1つ置きます">🏘️ 高精細：町</button>
       <button id="sb-reset">🔄 リセット</button>
       <span class="bar-sep"></span>
       <button id="sb-load" title="160個に増やして ①→②→③→④→⑤→⑥ を4秒ずつ自動計測し、FPSとメモリを並べて表示します">🔥 負荷テスト</button>
-      <button id="sb-wipe" title="1画面の左を①元の3DGS、右を③スプライトスタックにして、境目をドラッグで動かせます">↔️ 境目ドラッグ比較</button>
+      <button id="sb-wipe" title="1画面の左を①3DGS、右を③スプライトスタックにして、境目をドラッグで動かせます">↔️ 境目ドラッグ比較</button>
       <button id="sb-demo" title="方式の切り替えと比較を、字幕つきで自動再生します（展示・撮影向け）">🎬 デモ（自動）</button>
     </div>
 
@@ -193,7 +195,7 @@
         <select id="stack-style-select" title="1画面のときの表示方式を選びます">
           <option value="stack">🧱 ③ スプライトスタック（画像の輪切り）</option>
           <option value="gstack" selected>🌀 ② ガウシアン・スタック（滑らか）</option>
-          <option value="raw3dgs">🌫️ ① 元の3DGS（重い）</option>
+          <option value="raw3dgs">🌫️ ① 3DGS（重い）</option>
         </select>
       </div>
       <div id="ascii-opts" hidden>
@@ -229,6 +231,7 @@
           <option value="lite">軽さ優先（粗い面＋頂点の色）</option>
           <option value="match" selected>見た目をそろえる（③ と同じ細かさの面）</option>
           <option value="tex">テクスチャ有り（粗い面＋模様の画像）</option>
+            <option value="source">元のポリゴン（高精細デモだけ。ほかは見た目そろえ）</option>
         </select>
       </div>
       <div class="mini-slider">

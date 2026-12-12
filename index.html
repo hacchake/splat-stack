@@ -15,8 +15,8 @@
   <meta name="twitter:title" content="Splat Stack — 3DGSをドット絵スプライトスタックに変換" />
   <meta name="twitter:description" content="3D Gaussian Splatting（.ply / .splat / .spz）をブラウザで輪切りして、くるくる回るドット絵スプライトスタックに変換・録画。" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Cpolygon points='32,48 54,37 32,26 10,37' fill='%236fd3ff' opacity='0.55'/%3E%3Cpolygon points='32,40 54,29 32,18 10,29' fill='%236fd3ff' opacity='0.85'/%3E%3Cpolygon points='32,32 54,21 32,10 10,21' fill='%23ffb547'/%3E%3C/svg%3E" />
-  <script type="module" crossorigin src="./assets/main-BZzpzJcG.js"></script>
-  <link rel="modulepreload" crossorigin href="./assets/preload-helper-COSrjaMJ.js">
+  <script type="module" crossorigin src="./assets/main-yPWGF2U1.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/preload-helper-Bmys36to.js">
   <link rel="stylesheet" crossorigin href="./assets/main-DqPl2mOq.css">
 </head>
 <body>
@@ -25,7 +25,7 @@
       <canvas id="gl"></canvas>
       <div id="hud"></div>
       <div id="view-tabs" class="seg">
-        <button data-view="3dgs" class="on">元の3DGS</button>
+        <button data-view="3dgs" class="on">3DGS</button>
         <button data-view="gstack" disabled title="先に「焼き込む」を押してください">ガウシアン</button>
         <button data-view="stack" disabled title="先に「焼き込む」を押してください">ドット絵スタック</button>
         <button data-view="ascii" disabled title="先に「焼き込む」を押してください。ガウシアン1個を文字1つに置き換えて描きます">ASCII</button>
@@ -99,6 +99,8 @@
           <button id="dummy-chest">宝箱</button>
           <button id="dummy-cactus">サボテン</button>
           <button id="dummy-stress">負荷テスト100万個</button>
+          <button id="dummy-k-town" title="Kenney の Fantasy Town Kit（CC0）の部品を組んだ町。ポリゴンの表面にガウシアンを敷き詰めて作る">高精細：町（Kenney）</button>
+          <button id="dummy-k-castle" title="Kenney の Castle Kit（CC0）の部品を組んだ城">高精細：城（Kenney）</button>
         </div>
         <div id="file-info" class="sub"></div>
         <div class="group-title">スプライトスタック素材から作る（ドット絵 → ガウシアン）</div>
@@ -267,6 +269,7 @@
             <option value="lite">軽さ優先（粗い面＋頂点の色）</option>
             <option value="match" selected>見た目をそろえる（③ と同じ細かさの面）</option>
             <option value="tex">テクスチャ有り（粗い面＋模様の画像）</option>
+            <option value="source">元のポリゴン（高精細デモだけ。ほかは見た目そろえ）</option>
           </select><span></span></div>
       </section>
 
