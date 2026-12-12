@@ -1,0 +1,17 @@
+flowers.splat
+
+元の素材：「3D gaussian model of a bouquet of flowers」
+作者：Jean-Eudes Marvie（https://jmarvie.com）
+配布元：http://developer.download.nvidia.com/ProGraphics/nvpro-samples/flowers_1.zip
+ライセンス：CC BY 4.0（https://creativecommons.org/licenses/by/4.0/）
+
+加工したこと：
+- 3DGS の .ply（562,974 個）を antimatter15 形式の .splat（1個32バイト）に変換
+- 角度で変わる色（f_rest）を落とし、基本の色だけを残した
+- 不透明度 0.04 未満のガウシアンを除いた（残り 499,573 個）
+
+この加工したファイルも CC BY 4.0 で配布します。
+
+---
+Original: "3D gaussian model of a bouquet of flowers" by Jean-Eudes Marvie, licensed under CC BY 4.0.
+Changes: converted from .ply to .splat, view-dependent color (SH bands 1-3) removed, gaussians with opacity < 0.04 removed.
