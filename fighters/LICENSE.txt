@@ -1,0 +1,8 @@
+fighter_m.glb / fighter_f.glb / fighter_anims.glb
+
+作者：Quaternius（https://quaternius.com）
+元の素材：Universal Base Characters（Standard、無料版）、Universal Animation Library 1・2（Standard、無料版）
+配布元：https://quaternius.itch.io/universal-base-characters ほか
+ライセンス：CC0 1.0（パブリックドメイン。各 ZIP の License.txt で確認）
+tools/quaternius-pack.mjs で変換（ブラウザ版 fight.html とターミナル版 tools/fight-term.mjs で使う）：テクスチャの色を頂点の色に焼き込み、服・グローブ・髪の色を塗り、
+格闘に使う動きだけを抜き出した（骨の回転と、root・pelvis の移動だけ）。

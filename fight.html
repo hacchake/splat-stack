@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ボクセル格闘 — Splat Stack</title>
+  <meta name="description" content="7〜8頭身の2人が骨で動き、毎コマ ボクセル（マス）に直して描かれる 3D 格闘。当たり判定は骨そのもの。" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Crect x='14' y='22' width='14' height='14' fill='%23dc463c'/%3E%3Crect x='36' y='22' width='14' height='14' fill='%234682e6'/%3E%3C/svg%3E" />
+  <script type="module" crossorigin src="./assets/fight-A-CslohY.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/modulepreload-polyfill-P2Xu9kJm.js">
+  <link rel="stylesheet" crossorigin href="./assets/fight-fvXKR2wf.css">
+</head>
+<body>
+  <div id="fight-app">
+    <canvas id="fight-canvas"></canvas>
+
+    <!-- 上：体力と時間 -->
+    <header id="hud">
+      <div class="side p1"><span class="who" id="p1-name">P1</span><span class="wins" id="p1-wins"></span><div class="bar"><div class="fill" id="p1-hp"></div></div></div>
+      <div id="timer">60</div>
+      <div class="side p2"><div class="bar"><div class="fill" id="p2-hp"></div></div><span class="wins" id="p2-wins"></span><span class="who" id="p2-name">CPU</span></div>
+    </header>
+    <div id="banner"></div>
+
+    <!-- 右上：表示の設定 -->
+    <div id="view-ctrl">
+      <select id="sel-res" title="細かさ（マスの数）">
+        <option value="160">粗い</option>
+        <option value="220" selected>ふつう</option>
+        <option value="320">細かい</option>
+      </select>
+      <select id="sel-look" title="描き方">
+        <option value="block" selected>ブロック</option>
+        <option value="ascii">文字（ASCII）</option>
+      </select>
+      <button id="btn-menu" title="メニュー（Esc）">☰</button>
+      <span id="fps"></span>
+    </div>
+
+    <!-- 下：操作の説明 -->
+    <div id="help"></div>
+
+    <!-- スマホ用のボタン -->
+    <div id="touch">
+      <div class="pad">
+        <button data-k="left">◀</button><button data-k="guard">ガード</button><button data-k="right">▶</button>
+      </div>
+      <div class="pad atk">
+        <button data-k="jab">ジャブ</button><button data-k="cross">ストレート</button><button data-k="body">ボディ</button>
+      </div>
+    </div>
+
+    <!-- メニュー -->
+    <div id="menu">
+      <div class="card">
+        <h1>ボクセル格闘</h1>
+        <p class="lead">7〜8頭身の2人が骨で動き、毎コマ マス（ボクセル）に直して描かれます。当たり判定は骨そのもの：拳の骨が相手の頭か胴に入ったら当たり。</p>
+        <div class="row" id="mode-btns">
+          <button data-mode="1p" class="on">1人で（対コンピューター）</button>
+          <button data-mode="2p">2人で（1台のキーボード）</button>
+          <button data-mode="watch">見るだけ</button>
+        </div>
+        <div class="row" id="level-row">
+          <span>コンピューターの強さ</span>
+          <select id="sel-level"><option value="easy">よわい</option><option value="normal" selected>ふつう</option><option value="hard">つよい</option></select>
+        </div>
+        <button id="btn-start" class="start" disabled>読み込み中…</button>
+        <div class="keys">
+          <b>1人</b>：←→ 動く（相手と反対へ動くとガード）　↓ ガード　Z ジャブ　X ストレート　C 踏み込みボディ（当たるとダウン）<br />
+          続けて押すとつながる（ジャブ → ストレート → ボディ）　R もう一度　Esc メニュー<br />
+          <b>2人</b>：赤 A D 動く S ガード F G H 攻撃 ／ 青 ←→ 動く ↓ ガード J K L 攻撃
+        </div>
+        <p class="links"><a href="./game.html">← ゲームを選び直す</a>　<a href="./index.html">🔧 Splat Stack 本体へ</a></p>
+        <p class="credit">キャラクターと動き：<a href="https://quaternius.com" target="_blank" rel="noopener">Quaternius</a>（Universal Base Characters・Universal Animation Library 1/2、CC0）</p>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
