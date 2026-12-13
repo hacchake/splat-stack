@@ -6,9 +6,9 @@
   <title>ボクセル格闘 — Splat Stack</title>
   <meta name="description" content="7〜8頭身の2人が骨で動き、毎コマ ボクセル（マス）に直して描かれる 3D 格闘。当たり判定は骨そのもの。" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121318'/%3E%3Crect x='14' y='22' width='14' height='14' fill='%23dc463c'/%3E%3Crect x='36' y='22' width='14' height='14' fill='%234682e6'/%3E%3C/svg%3E" />
-  <script type="module" crossorigin src="./assets/fight-A-CslohY.js"></script>
+  <script type="module" crossorigin src="./assets/fight-DK6xqYpZ.js"></script>
   <link rel="modulepreload" crossorigin href="./assets/modulepreload-polyfill-P2Xu9kJm.js">
-  <link rel="stylesheet" crossorigin href="./assets/fight-fvXKR2wf.css">
+  <link rel="stylesheet" crossorigin href="./assets/fight-DeaHz_Wb.css">
 </head>
 <body>
   <div id="fight-app">
@@ -43,10 +43,10 @@
     <!-- スマホ用のボタン -->
     <div id="touch">
       <div class="pad">
-        <button data-k="left">◀</button><button data-k="guard">ガード</button><button data-k="right">▶</button>
+        <button data-k="up" class="up">▲</button><button data-k="left">◀</button><button data-k="down">▼</button><button data-k="right">▶</button>
       </div>
       <div class="pad atk">
-        <button data-k="jab">ジャブ</button><button data-k="cross">ストレート</button><button data-k="body">ボディ</button>
+        <button data-k="0">技1</button><button data-k="1">技2</button><button data-k="2">技3</button><button data-k="3">技4</button>
       </div>
     </div>
 
@@ -54,7 +54,13 @@
     <div id="menu">
       <div class="card">
         <h1>ボクセル格闘</h1>
-        <p class="lead">7〜8頭身の2人が骨で動き、毎コマ マス（ボクセル）に直して描かれます。当たり判定は骨そのもの：拳の骨が相手の頭か胴に入ったら当たり。</p>
+        <p class="lead">7〜8頭身の6人が骨で動き、毎コマ マス（ボクセル）に直して描かれます。当たり判定は骨そのもの：拳や足の骨が相手の頭・胴・脚に入ったら当たり。しゃがめば顔への技、跳べば足元への技をよけられます。</p>
+        <div class="row pick">
+          <label>赤<select id="sel-p1"></select></label><small id="moves-p1"></small>
+        </div>
+        <div class="row pick">
+          <label>青<select id="sel-p2"></select></label><small id="moves-p2"></small>
+        </div>
         <div class="row" id="mode-btns">
           <button data-mode="1p" class="on">1人で（対コンピューター）</button>
           <button data-mode="2p">2人で（1台のキーボード）</button>
@@ -66,12 +72,12 @@
         </div>
         <button id="btn-start" class="start" disabled>読み込み中…</button>
         <div class="keys">
-          <b>1人</b>：←→ 動く（相手と反対へ動くとガード）　↓ ガード　Z ジャブ　X ストレート　C 踏み込みボディ（当たるとダウン）<br />
-          続けて押すとつながる（ジャブ → ストレート → ボディ）　R もう一度　Esc メニュー<br />
-          <b>2人</b>：赤 A D 動く S ガード F G H 攻撃 ／ 青 ←→ 動く ↓ ガード J K L 攻撃
+          <b>1人</b>：←→ 動く（相手と反対へ動くとガード）　↑ 跳ぶ　↓ しゃがむ　Z X C V 技（選手ごとに違う）<br />
+          技の途中で次のキーを押すとつながる。手刀は同じキーで三段まで　R もう一度　Esc メニュー<br />
+          <b>2人</b>：赤 A D 動く W 跳ぶ S しゃがむ F G H T 技 ／ 青 ←→ 動く ↑ 跳ぶ ↓ しゃがむ J K L I 技
         </div>
         <p class="links"><a href="./game.html">← ゲームを選び直す</a>　<a href="./index.html">🔧 Splat Stack 本体へ</a></p>
-        <p class="credit">キャラクターと動き：<a href="https://quaternius.com" target="_blank" rel="noopener">Quaternius</a>（Universal Base Characters・Universal Animation Library 1/2、CC0）</p>
+        <p class="credit">キャラクターと動き：<a href="https://quaternius.com" target="_blank" rel="noopener">Quaternius</a>（Universal Base Characters・Universal Animation Library 1/2・マネキン、CC0）</p>
       </div>
     </div>
   </div>
